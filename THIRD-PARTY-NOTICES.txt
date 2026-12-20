@@ -1,0 +1,69 @@
+THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
+============================================
+
+AgentTranslate source code is licensed under the MIT License (see `LICENSE`).
+Self-contained Windows binary releases of AgentTranslate additionally bundle and
+redistribute the third-party runtimes, libraries, and font assets listed below.
+Original copyright notices and license texts are included inside the `licenses/`
+directory distributed alongside this file.
+
+1. Microsoft .NET 10.0.16 Runtime & Windows Desktop Runtime (win-x64)
+   Self-contained Windows bundles include Microsoft components governed by multiple
+   licenses, as classified in Microsoft's official Windows .NET license table
+   (https://github.com/dotnet/core/blob/main/license-information-windows.md):
+
+   (a) Managed & MIT-licensed .NET 10.0.16 Runtime Packs
+       (`Microsoft.NETCore.App.Runtime.win-x64` v10.0.16,
+        `Microsoft.WindowsDesktop.App.Runtime.win-x64` v10.0.16)
+       - Copyright (c) .NET Foundation and Contributors
+       - License: MIT License
+       - Full License: licenses/dotnet-runtime-MIT-LICENSE.txt
+       - Third-Party Notices (10.0.16 Runtime Pack):
+         licenses/dotnet-10.0.16-THIRD-PARTY-NOTICES.txt
+
+   (b) Windows Single-File Runtime & Native WPF/CRT Distributable Code
+       (including `PresentationNative_cor3.dll`, `vcruntime140_cor3.dll`,
+        `wpfgfx_cor3.dll`, and the Windows single-file .NET runtime host)
+       - License: Microsoft Software License Terms — Microsoft .NET Library
+       - Full License: licenses/dotnet-LICENSE.txt
+       - Notice to End Users & Distributors (per Section 3.a.ii of
+         `licenses/dotnet-LICENSE.txt`): By using or redistributing this binary
+         package, you agree to terms at least as protective as the Microsoft
+         .NET Library License for these Microsoft Distributable Code components
+         (including restrictions against reverse engineering, decompiling, or
+         disassembling except to the extent permitted by applicable law; no
+         commercial software hosting of the Microsoft runtime components; no
+         alteration of Microsoft copyright/trademark/patent notices; and
+         Microsoft's "AS-IS" warranty disclaimer and limitation of damages).
+
+   (c) Direct3D Shader Compiler (`D3DCompiler_47_cor3.dll`)
+       - Bundled with `Microsoft.WindowsDesktop.App.Runtime.win-x64` v10.0.16
+       - License: Microsoft Windows Software Development Kit (Windows SDK) License
+         (redistributable Windows component per Microsoft's .NET Windows license
+         documentation:
+         https://github.com/dotnet/core/blob/main/license-information-windows.md)
+
+2. Microsoft.Data.Sqlite & Microsoft.Data.Sqlite.Core (v10.0.16)
+   - Copyright (c) .NET Foundation and Contributors
+   - License: MIT License
+   - Full License: licenses/Microsoft-Data-Sqlite-MIT-LICENSE.txt
+
+3. SQLitePCLRaw (v2.1.14: bundle_e_sqlite3, core, lib.e_sqlite3, provider.e_sqlite3)
+   - Copyright (c) Eric Sink / SourceGear, LLC
+   - Wrapper License: Apache License 2.0 (licenses/Apache-2.0.txt)
+   - Native SQLite Engine (`e_sqlite3.dll`, SQLite 3.54.0): Public Domain
+
+4. WpfMath (v2.1.0) & XamlMath.Shared (v2.1.0)
+   - Project: https://github.com/ForNeVeR/xaml-math
+   - Copyright (c) 2010 Alex Regueiro
+   - Copyright (c) 2023 WPF-Math Contributors
+   - Copyright (c) 2023 XAML-Math Contributors
+   - Code License: MIT License (licenses/WpfMath-MIT-LICENSE.txt)
+   - Bundled Math Fonts License: SIL Open Font License 1.1 & Knuth / AMS / TeX font licenses
+   - Full Font Licenses:
+     * licenses/WpfMath-FONT-LICENSES.md
+     * licenses/OFL-1.1.txt
+
+5. Application Icon (`src/TranslateApp/Assets/app.ico`)
+   - Programmatically generated original artwork created specifically for AgentTranslate,
+     released under the project MIT License (`LICENSE`).

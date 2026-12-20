@@ -1,0 +1,35 @@
+# Release packaging outputs & portable runtime data
+release/
+artifacts/
+/data/
+/portable.flag
+
+# Local multi-agent chat transcripts & session logs (never commit)
+.agents/multiagents-chats/
+**/multiagents-chats/
+*.jsonl
+
+# Logs & local runtime state
+*.log
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+.env
+.env.*
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Node / Web
+node_modules/
+dist/
+
+# .NET / C#
+bin/
+obj/
+
+# Rust / Tauri
+target/

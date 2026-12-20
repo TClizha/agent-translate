@@ -1,0 +1,54 @@
+<Window x:Class="AgyTranslate.UI.RegionCaptureOverlay"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None"
+        ResizeMode="NoResize"
+        Topmost="True"
+        ShowInTaskbar="False"
+        AllowsTransparency="False"
+        Background="Black"
+        Cursor="Cross"
+        KeyDown="OnKeyDown"
+        MouseLeftButtonDown="OnMouseDown"
+        MouseMove="OnMouseMove"
+        MouseLeftButtonUp="OnMouseUp"
+        MouseRightButtonDown="OnRightMouseDown">
+    <Grid>
+        <Image x:Name="BackdropImage" Stretch="Fill" SnapsToDevicePixels="True" />
+
+        <!-- Semi-transparent dim overlay with live cutout geometry -->
+        <Path x:Name="DimOverlay" Fill="#7A000000" IsHitTestVisible="False" />
+
+        <Canvas x:Name="SelectionCanvas" IsHitTestVisible="False">
+            <Border x:Name="SelectionFrame"
+                    BorderBrush="#FF38BDF8"
+                    BorderThickness="2"
+                    Visibility="Collapsed" />
+
+            <Border x:Name="SizeBadge"
+                    Background="#DD0F172A"
+                    CornerRadius="4"
+                    Padding="7,3"
+                    Visibility="Collapsed">
+                <TextBlock x:Name="SizeText"
+                           Foreground="#FFF8FAFC"
+                           FontFamily="Segoe UI"
+                           FontSize="12"
+                           FontWeight="SemiBold" />
+            </Border>
+
+            <Border x:Name="HintBanner"
+                    Background="#DD0F172A"
+                    BorderBrush="#5538BDF8"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="14,7"
+                    Canvas.Top="24">
+                <TextBlock Text="拖动鼠标框选截图区域进行翻译 · Esc 或右键取消"
+                           Foreground="#FFF1F5F9"
+                           FontFamily="Microsoft YaHei UI"
+                           FontSize="13" />
+            </Border>
+        </Canvas>
+    </Grid>
+</Window>

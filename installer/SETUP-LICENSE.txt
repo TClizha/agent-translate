@@ -1,0 +1,55 @@
+AgentTranslate — Software License & Bundled Runtime Terms
+=========================================================
+
+PART 1: AgentTranslate (MIT License)
+------------------------------------
+MIT License
+
+Copyright (c) 2026 AgentTranslate Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+PART 2: Bundled Third-Party & Microsoft Runtime Components
+----------------------------------------------------------
+This self-contained Windows installer distributes third-party runtime, library,
+and font components detailed in THIRD-PARTY-NOTICES.txt and the `licenses\`
+directory installed alongside AgentTranslate.
+
+In particular, this binary release includes Microsoft .NET 10.0.16 / Windows
+Desktop (WPF) Distributable Code components governed by the Microsoft Software
+License Terms for Microsoft .NET Library (`licenses\dotnet-LICENSE.txt`) and
+`D3DCompiler_47_cor3.dll` governed by the Microsoft Windows SDK License.
+
+By installing or using this binary release, you agree to terms at least as
+protective as the Microsoft .NET Library License with respect to the bundled
+Microsoft Distributable Code components, including:
+- You may use the bundled Microsoft components only as part of AgentTranslate
+  and may not reverse engineer, decompile, or disassemble them except to the
+  extent expressly permitted by applicable law;
+- You may not alter any copyright, trademark, or patent notices in the
+  Microsoft components or use them for commercial software hosting services;
+- The Microsoft components are provided "AS-IS" without warranty from Microsoft,
+  and Microsoft's liability disclaimers and limitations of damages in
+  `licenses\dotnet-LICENSE.txt` apply.
+
+Full license texts for all bundled components (Microsoft .NET Library License,
+Microsoft .NET 10.0.16 Runtime MIT License & Third-Party Notices, Apache-2.0,
+WpfMath/XamlMath MIT License, and SIL OFL 1.1 / TeX font licenses) are
+installed in `{app}\THIRD-PARTY-NOTICES.txt` and `{app}\licenses\`.
