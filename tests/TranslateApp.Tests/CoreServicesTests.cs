@@ -181,15 +181,24 @@ public sealed class CoreServicesTests
             await Task.Delay(80);
             Assert.True(fakes["antigravity"].RefreshCount >= 1);
 
+            // Maintenance at +6m marks session for lazy reset WITHOUT emitting unattended background ResetSessionAsync
             await coordinator.RunMaintenanceTickAsync(DateTimeOffset.UtcNow.AddMinutes(6));
-            Assert.Equal(1, fakes["antigravity"].ResetCount);
-            Assert.False(fakes["antigravity"].HasConversationHistory);
+            Assert.Equal(0, fakes["antigravity"].ResetCount);
+            Assert.True(fakes["antigravity"].HasConversationHistory);
             Assert.False(fakes["codex"].Disposed);
 
+            // Next real user translation triggers the deferred session reset right before translating
+            await coordinator.TranslateAsync(
+                new TranslationRequest(TranslationSourceKind.Text, "Second turn after idle", null, "Simplified Chinese"),
+                _ => { });
+            Assert.Equal(1, fakes["antigravity"].ResetCount);
+
+            // Maintenance at +16m disposes ALL idle engines (both inactive codex AND active antigravity)
             await coordinator.RunMaintenanceTickAsync(DateTimeOffset.UtcNow.AddMinutes(16));
             Assert.True(fakes["codex"].Disposed);
+            Assert.True(fakes["antigravity"].Disposed);
             Assert.False(coordinator.IsInWarmPool("codex"));
-            Assert.True(coordinator.IsInWarmPool("antigravity"));
+            Assert.False(coordinator.IsInWarmPool("antigravity"));
         }
         finally
         {
@@ -722,6 +731,49 @@ public sealed class CoreServicesTests
             };
             Assert.True(ProviderRegistry.TryResolveLaunchSpec(defNoEffort, userCfg, out var specNoEffort, out err), err);
             Assert.Empty(specNoEffort!.DynamicEffortAllowList);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task ProviderRegistry_ComplianceDefaultsBrandingAndLazyClaudeConnect()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "agent_translate_comp_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var settings = new SettingsService(tempDir);
+            var reg = settings.Registry;
+
+            // Anthropic branding compliance: dropdown DisplayName must NOT use "Claude Code"
+            var claudeDef = reg.GetById("claude-code")!;
+            Assert.DoesNotContain("Claude Code", claudeDef.DisplayName, StringComparison.OrdinalIgnoreCase);
+
+            // Optional built-in backends (Claude / Pi) MUST stay disabled by default even if binary exists locally
+            var piDef = reg.GetById("pi")!;
+            Assert.False(claudeDef.EnabledByDefault);
+            Assert.False(piDef.EnabledByDefault);
+            Assert.False(reg.IsProviderEnabled(claudeDef, new AppSettings()));
+            Assert.False(reg.IsProviderEnabled(piDef, new AppSettings()));
+
+            // Graded risk notices exist for all non-Codex built-ins and not for Codex
+            Assert.False(ProviderRegistry.TryGetBuiltInRiskNotice("codex", out _, out _));
+            Assert.True(ProviderRegistry.TryGetBuiltInRiskNotice("antigravity", out _, out _));
+            Assert.True(ProviderRegistry.TryGetBuiltInRiskNotice("claude-code", out _, out _));
+            Assert.True(ProviderRegistry.TryGetBuiltInRiskNotice("pi", out _, out _));
+
+            // ClaudeStreamJsonEngine.ConnectAsync must return static catalog WITHOUT spawning a process
+            var stubClaude = Path.Combine(tempDir, "claude-stub.exe");
+            File.WriteAllText(stubClaude, "not-a-real-pe-executable");
+            var overrideCfg = new ProviderUserSettings { BinaryPath = stubClaude, Enabled = true };
+            await using var engine = new ClaudeStreamJsonEngine(claudeDef, settings, overrideCfg);
+            var catalog = await engine.ConnectAsync();
+            Assert.NotEmpty(catalog.Models);
+            Assert.True(engine.IsConnected);
+            Assert.False(engine.HasConversationHistory);
         }
         finally
         {

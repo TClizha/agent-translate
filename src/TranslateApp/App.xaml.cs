@@ -74,23 +74,8 @@ public partial class App : System.Windows.Application
                 $"划词翻译：{_settings.Current.TextHotkey}  |  截图翻译：{_settings.Current.ScreenshotHotkey}");
         }
 
-        // Warm up active CLI backend in background only when it is BOTH enabled AND trusted (B1-R1)
-        var startupProviderId = _settings.Current.ActiveProviderId;
-        var startupDef = _settings.Registry.GetById(startupProviderId);
-        if (startupDef != null &&
-            _settings.Registry.IsProviderEnabled(startupDef, _settings.Current) &&
-            ProviderRegistry.IsPresetTrusted(startupDef, _settings.Current))
-        {
-            var gen = _coordinator.SelectionGeneration;
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    await _coordinator.EnsureConnectedAsync(startupProviderId, expectedGeneration: gen);
-                }
-                catch { }
-            });
-        }
+        // Lazy on-demand connection: never spawn CLI subprocesses or unattended cloud sessions on startup.
+        // Backends connect only when the user actually triggers a translation (cache miss) or explicitly refreshes models.
 
         // Delayed background update check (never auto-installs without explicit user confirmation)
         if (_settings.Current.CheckUpdatesOnStartup)
@@ -260,27 +245,18 @@ public partial class App : System.Windows.Application
         }
     }
 
-    private async Task SwitchProviderFromTrayAsync(string providerId)
+    private Task SwitchProviderFromTrayAsync(string providerId)
     {
-        if (_coordinator == null || _popup == null) return;
+        if (_coordinator == null || _popup == null) return Task.CompletedTask;
         var label = _coordinator.GetDisplayLabel(providerId);
-        var gen = _coordinator.BeginProviderSelection(providerId);
+        _coordinator.BeginProviderSelection(providerId);
         _tray?.UpdateActiveProvider(providerId);
         _popup.SyncProviderSelection(providerId);
         var cached = _coordinator.GetCachedOrLiveCatalog(providerId);
         if (cached != null) _popup.ApplyCatalog(cached);
 
-        try
-        {
-            var catalog = await _coordinator.EnsureConnectedAsync(providerId, backgroundRefreshIfWarm: true, expectedGeneration: gen);
-            if (_coordinator.IsCurrentSelection(providerId, gen))
-                _tray?.ShowBalloon("已切换后端", $"{label} 已就绪（{catalog.Models.Count} 个模型可用）");
-        }
-        catch (Exception ex)
-        {
-            if (_coordinator.IsCurrentSelection(providerId, gen))
-                _tray?.ShowBalloon("切换后端失败", ex.Message, WinForms.ToolTipIcon.Error);
-        }
+        _tray?.ShowBalloon("已切换后端", $"已切换至 {label}（下次翻译时按需连接）");
+        return Task.CompletedTask;
     }
 
     private async Task RestartActiveBackendFromTrayAsync()
@@ -336,14 +312,8 @@ public partial class App : System.Windows.Application
             {
                 try
                 {
+                    // Dispose stale engines so updated settings take effect cleanly on the next real translation
                     await _coordinator.DisposeAllEnginesAsync();
-                    var def = _settings.Registry.GetById(target);
-                    if (def != null &&
-                        _settings.Registry.IsProviderEnabled(def, _settings.Current) &&
-                        ProviderRegistry.IsPresetTrusted(def, _settings.Current))
-                    {
-                        await _coordinator.EnsureConnectedAsync(target, backgroundRefreshIfWarm: false, expectedGeneration: gen);
-                    }
                 }
                 catch { }
             });

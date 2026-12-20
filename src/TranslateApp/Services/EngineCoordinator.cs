@@ -35,8 +35,8 @@ public sealed class EngineCoordinator : IAsyncDisposable
         _engineFactory = engineFactory ?? (id => _settings.Registry.CreateEngine(id, _settings));
 
         // Periodic lightweight maintenance:
-        // - Reset idle sessions after SessionIdleResetMinutes (default 5m, aligned with cloud KV cache TTL)
-        // - Dispose inactive warm-pool engine after InactiveEngineIdleDisposeMinutes (default 15m)
+        // - Lazily flag idle sessions for reset after SessionIdleResetMinutes (default 5m, executed only before the next real translation; never emits unattended session/new)
+        // - Dispose ANY idle engine (both active and inactive) after InactiveEngineIdleDisposeMinutes (default 15m) so 0 background CLI processes linger when unused
         _maintenanceTimer = new System.Threading.Timer(
             _ => _ = RunMaintenanceTickAsync(),
             null,
@@ -294,6 +294,7 @@ public sealed class EngineCoordinator : IAsyncDisposable
         if (string.IsNullOrWhiteSpace(effort)) effort = _settings.Current.GetSelectedEffort(provider);
 
         EngineSlot slot;
+        bool shouldResetSession;
         await _poolLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -302,16 +303,47 @@ public sealed class EngineCoordinator : IAsyncDisposable
                 slot = new EngineSlot(_engineFactory(provider));
                 _pool[provider] = slot;
             }
+            slot.ActiveTranslations++;
             slot.LastUsedUtc = DateTimeOffset.UtcNow;
+            shouldResetSession = slot.PendingSessionReset;
+            slot.PendingSessionReset = false;
         }
         finally
         {
             _poolLock.Release();
         }
 
-        var result = await slot.Engine.TranslateAsync(request, modelId, effort, onDelta, ct).ConfigureAwait(false);
-        slot.LastTranslationUtc = DateTimeOffset.UtcNow;
-        slot.LastUsedUtc = DateTimeOffset.UtcNow;
+        TranslationResult result;
+        try
+        {
+            // Execute deferred idle session reset lazily on a real user turn (never via unattended background timer)
+            if (shouldResetSession && slot.Engine.IsConnected && slot.Engine.HasConversationHistory)
+            {
+                try
+                {
+                    await slot.Engine.ResetSessionAsync(ct).ConfigureAwait(false);
+                    if (slot.Engine.Catalog is { Models.Count: > 0 } refreshed)
+                        _settings.SaveCachedCatalog(refreshed);
+                }
+                catch { }
+            }
+
+            result = await slot.Engine.TranslateAsync(request, modelId, effort, onDelta, ct).ConfigureAwait(false);
+            slot.LastTranslationUtc = DateTimeOffset.UtcNow;
+            slot.LastUsedUtc = DateTimeOffset.UtcNow;
+        }
+        finally
+        {
+            await _poolLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                slot.ActiveTranslations = Math.Max(0, slot.ActiveTranslations - 1);
+            }
+            finally
+            {
+                _poolLock.Release();
+            }
+        }
 
         // 3. Persist into 30-day cache & history
         if (!string.IsNullOrWhiteSpace(result.TranslatedText))
@@ -344,28 +376,31 @@ public sealed class EngineCoordinator : IAsyncDisposable
         var engineIdleTtl = TimeSpan.FromMinutes(Math.Max(2, _settings.Current.InactiveEngineIdleDisposeMinutes));
 
         var toDispose = new List<EngineSlot>();
-        var toResetSession = new List<EngineSlot>();
 
         await _poolLock.WaitAsync().ConfigureAwait(false);
         try
         {
-            var active = ActiveProviderId;
             foreach (var (providerId, slot) in _pool.ToList())
             {
-                if (!string.Equals(providerId, active, StringComparison.OrdinalIgnoreCase) &&
-                    (now - slot.LastUsedUtc) >= engineIdleTtl)
+                if (slot.ActiveTranslations > 0)
+                    continue;
+
+                // Dispose ALL idle engines (both active and inactive) so zero CLI subprocesses linger when unused
+                if ((now - slot.LastUsedUtc) >= engineIdleTtl)
                 {
                     _pool.Remove(providerId);
                     toDispose.Add(slot);
                     continue;
                 }
 
+                // Mark stale session for lazy reset on the next real user translation (never emit unattended session/new)
                 if (slot.Engine.IsConnected &&
                     slot.Engine.HasConversationHistory &&
                     slot.LastTranslationUtc.HasValue &&
                     (now - slot.LastTranslationUtc.Value) >= sessionIdleTtl)
                 {
-                    toResetSession.Add(slot);
+                    slot.PendingSessionReset = true;
+                    slot.LastTranslationUtc = null;
                 }
             }
         }
@@ -377,21 +412,6 @@ public sealed class EngineCoordinator : IAsyncDisposable
         foreach (var slot in toDispose)
         {
             try { await slot.Engine.DisposeAsync().ConfigureAwait(false); } catch { }
-        }
-
-        foreach (var slot in toResetSession)
-        {
-            try
-            {
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-                await slot.Engine.ResetSessionAsync(cts.Token).ConfigureAwait(false);
-                slot.LastTranslationUtc = null;
-                if (slot.Engine.Catalog is { Models.Count: > 0 } refreshed)
-                {
-                    _settings.SaveCachedCatalog(refreshed);
-                }
-            }
-            catch { }
         }
     }
 
@@ -467,5 +487,7 @@ public sealed class EngineCoordinator : IAsyncDisposable
         public ITranslationEngine Engine { get; } = engine;
         public DateTimeOffset LastUsedUtc { get; set; } = DateTimeOffset.UtcNow;
         public DateTimeOffset? LastTranslationUtc { get; set; }
+        public bool PendingSessionReset { get; set; }
+        public int ActiveTranslations { get; set; }
     }
 }

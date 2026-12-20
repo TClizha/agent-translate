@@ -89,7 +89,7 @@ public sealed partial class UpdateService
         }
 
         var v = asm.GetName().Version;
-        return v != null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "0.2.0";
+        return v != null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "0.2.1";
     }
 
     public static bool IsNewerVersion(string candidateVersion, string currentVersion)

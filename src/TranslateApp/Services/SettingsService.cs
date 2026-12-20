@@ -85,6 +85,12 @@ public sealed class SettingsService
         }
 
         var fresh = new AppSettings();
+        // Prefer officially open-source-permitted Codex when present; fall back to Antigravity only if Codex is absent & agy is present
+        var codexDef = Registry.GetById("codex");
+        var agyDef = Registry.GetById("antigravity");
+        var hasCodex = codexDef != null && ProviderRegistry.ResolveBinaryPath(codexDef, new ProviderUserSettings()) != null;
+        var hasAgy = agyDef != null && ProviderRegistry.ResolveBinaryPath(agyDef, new ProviderUserSettings()) != null;
+        fresh.DefaultProviderId = hasCodex || !hasAgy ? "codex" : "antigravity";
         NormalizeDefaults(fresh);
         fresh.InitializeRuntimeFromDefaults();
         Save(fresh);
@@ -184,7 +190,9 @@ public sealed class SettingsService
 
         if (string.IsNullOrWhiteSpace(s.DefaultProviderId) || Registry.GetById(s.DefaultProviderId) == null)
         {
-            s.DefaultProviderId = Registry.GetEnabledProviders(s).FirstOrDefault()?.Id ?? "antigravity";
+            s.DefaultProviderId = Registry.GetEnabledProviders(s).FirstOrDefault(p => p.Id == "codex")?.Id
+                ?? Registry.GetEnabledProviders(s).FirstOrDefault()?.Id
+                ?? "codex";
         }
     }
 

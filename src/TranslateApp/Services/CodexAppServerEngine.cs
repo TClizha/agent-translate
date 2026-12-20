@@ -70,7 +70,7 @@ public sealed class CodexAppServerEngine : ITranslationEngine
                     {
                         ["name"] = "agent-translate-desktop",
                         ["title"] = "AgentTranslate",
-                        ["version"] = "0.2.0"
+                        ["version"] = "0.2.1"
                     }
                 }, ct, TimeSpan.FromSeconds(20)).ConfigureAwait(false);
 

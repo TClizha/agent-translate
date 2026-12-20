@@ -75,7 +75,7 @@ public sealed partial class ClaudeStreamJsonEngine : ITranslationEngine
 
     public string ProviderId => _definition.Id;
     public ProviderDefinition Definition => _definition;
-    public bool IsConnected => _client is { IsAlive: true } && Catalog != null;
+    public bool IsConnected => Catalog != null;
     public bool HasConversationHistory => _turnsInSession > 0;
     public ModelCatalog? Catalog { get; private set; }
 
@@ -95,14 +95,10 @@ public sealed partial class ClaudeStreamJsonEngine : ITranslationEngine
         try
         {
             var userCfg = GetEffectiveUserSettings();
-            var launch = ProviderRegistry.ResolveAndVerifyLaunchSpec(_definition, userCfg);
-
+            // Validate launch spec & build static catalog without spawning an idle headless claude process;
+            // the subprocess is started lazily inside TranslateAsync on the first real user request.
+            _ = ProviderRegistry.ResolveAndVerifyLaunchSpec(_definition, userCfg);
             Catalog = BuildCatalog(userCfg);
-
-            var selectedModel = ResolveModel(_settings.Current.GetSelectedModel(_definition.Id));
-            var selectedEffort = ResolveEffort(selectedModel, _settings.Current.GetSelectedEffort(_definition.Id));
-
-            await EnsureProcessRunningAsync(launch, selectedModel, selectedEffort).ConfigureAwait(false);
             return Catalog;
         }
         finally

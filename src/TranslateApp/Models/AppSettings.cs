@@ -9,6 +9,7 @@ public sealed class ProviderUserSettings
     public string DefaultModel { get; set; } = string.Empty;
     public string DefaultEffort { get; set; } = "low";
     public string? TrustedPresetHash { get; set; }
+    public bool RiskNoticeAcknowledged { get; set; }
     public Dictionary<string, string> ExtraOptions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     public string GetOption(string key, string fallback = "") =>
@@ -22,13 +23,13 @@ public sealed class ProviderUserSettings
 
 public sealed class AppSettings
 {
-    public string DefaultProviderId { get; set; } = "antigravity";
+    public string DefaultProviderId { get; set; } = "codex";
 
     public Dictionary<string, ProviderUserSettings> Providers { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     // Runtime-only active state (initialized from defaults on startup; temporary switches in popup do NOT overwrite defaults)
     [JsonIgnore]
-    public string ActiveProviderId { get; set; } = "antigravity";
+    public string ActiveProviderId { get; set; } = "codex";
 
     [JsonIgnore]
     private readonly Dictionary<string, string> _runtimeModels = new(StringComparer.OrdinalIgnoreCase);

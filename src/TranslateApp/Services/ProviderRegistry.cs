@@ -303,10 +303,46 @@ public sealed partial class ProviderRegistry
         if (settings.Providers.TryGetValue(def.Id, out var userCfg))
             return userCfg.Enabled;
 
-        if (def.EnabledByDefault) return true;
+        // Never auto-enable optional built-in presets (e.g. Claude / Pi) silently on binary detection;
+        // users must opt in explicitly after reviewing vendor ToS risk notices.
+        return def.EnabledByDefault;
+    }
 
-        // Auto-enable optional built-in presets (e.g. Claude Code / Pi) when CLI is already installed
-        return ResolveBinaryPath(def, new ProviderUserSettings()) != null;
+    /// <summary>
+    /// Returns a graded vendor ToS & account-risk notice for non-Codex built-in providers when the user opts in.
+    /// </summary>
+    public static bool TryGetBuiltInRiskNotice(string providerId, out string title, out string message)
+    {
+        switch (providerId.Trim().ToLowerInvariant())
+        {
+            case "antigravity":
+                title = "启用 Antigravity (ACP) 风险提示";
+                message = "🟡 风险分级：条款灰区（慎用主力付费号）\n\n" +
+                          "• Google 2026-12 条款允许第三方 UI 包装未修改的 agy acp 与自定义 Agent（且违规仅停用 Antigravity 权限，不影响 Gmail/Drive 等 Google 主账号），但同时禁止“将 Antigravity 运行时改作外部推理后端的裸模型代理”。\n" +
+                          "• 将编程 Agent 用于日常桌面翻译处于条款解释灰区，且账号终身仅有 1 次自动申诉机会。\n" +
+                          "• 追求零风控建议优先使用 Codex，或在 agy 中配置自有 GEMINI_API_KEY (BYOK)。\n\n" +
+                          "确认了解上述条款边界并继续启用 Antigravity 吗？";
+                return true;
+            case "claude-code":
+                title = "启用 Claude Agent (CLI) 风险提示";
+                message = "🟠 风险分级：中高政策与账号级风控\n\n" +
+                          "• Anthropic 目前虽暂豁免个人登录未修改的 claude CLI 二进制使用订阅限额，但曾多次收紧第三方调用策略且保留随时调整或封禁权利。\n" +
+                          "• 新注册账号、跨区 VPN 或高频调用可能触发自动化风控并导致整个 Claude.ai 账号被封，且申诉极易被拒。\n" +
+                          "• 建议优先配置 ANTHROPIC_API_KEY (BYOK) 使用。\n\n" +
+                          "确认了解上述风险并继续启用 Claude Agent 吗？";
+                return true;
+            case "pi":
+                title = "启用 Pi Coding Agent (RPC) 高危合规警告";
+                message = "🔴 风险分级：取决于你在 Pi 中配置的鉴权方式\n\n" +
+                          "• 🟢 安全：在 Pi 中使用官方 API Key（OpenRouter / Anthropic API / Gemini API 等）或 OpenAI 官方授权登录。\n" +
+                          "• 🔴 极高危（严禁）：切勿在 Pi 中通过订阅 OAuth 桥接登录 Claude Pro/Max 或 Google Antigravity/Gemini 个人订阅！该行为明确违反对应厂商 ToS，已有大量真实永封且申诉被拒案例。\n\n" +
+                          "确认你的 Pi 仅使用合规 API Key / 授权登录并继续启用吗？";
+                return true;
+            default:
+                title = string.Empty;
+                message = string.Empty;
+                return false;
+        }
     }
 
     public void Reload()
@@ -827,7 +863,7 @@ public sealed partial class ProviderRegistry
         new ProviderDefinition
         {
             Id = "claude-code",
-            DisplayName = "Claude Code (stream-json)",
+            DisplayName = "Claude Agent (CLI stream-json)",
             ShortName = "Claude",
             Driver = "claude-stream-json",
             BinaryCandidates =

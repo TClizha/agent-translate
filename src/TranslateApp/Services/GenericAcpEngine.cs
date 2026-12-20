@@ -80,7 +80,7 @@ public sealed partial class GenericAcpEngine : ITranslationEngine
                     ["clientInfo"] = new JsonObject
                     {
                         ["name"] = "agent-translate-desktop",
-                        ["version"] = "0.2.0"
+                        ["version"] = "0.2.1"
                     },
                     ["clientCapabilities"] = new JsonObject
                     {

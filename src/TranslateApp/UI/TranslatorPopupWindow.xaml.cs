@@ -389,34 +389,50 @@ public partial class TranslatorPopupWindow : Window
 
         EffortCombo.Visibility = def.Capabilities.SupportsEffort ? Visibility.Visible : Visibility.Collapsed;
 
-        // 0ms SWR: immediately populate dropdown with cached or live catalog before connecting
+        // 0ms SWR: immediately populate dropdown with cached or live catalog without spawning idle CLI subprocesses
         var cachedOrLive = _coordinator.GetCachedOrLiveCatalog(provider);
         if (cachedOrLive != null)
         {
             ApplyCatalog(cachedOrLive);
-        }
-        else
-        {
-            ModelCombo.ItemsSource = null;
-            EffortCombo.ItemsSource = null;
+            StatusText.Text = _coordinator.IsInWarmPool(provider)
+                ? $"已瞬切至 {label}"
+                : $"已切换至 {label}（下次翻译时按需连接）";
+            return;
         }
 
-        var isWarm = _coordinator.IsInWarmPool(provider);
-        if (!isWarm)
+        // Static-catalog providers (e.g. Claude / fallback-only presets) can populate immediately without spawning a process
+        if (!def.Capabilities.SupportsDynamicModelCatalog && def.FallbackModels.Count > 0)
         {
-            LoadingBar.Visibility = Visibility.Visible;
-            StatusText.Text = $"正在连接 {label} 并同步模型列表...";
+            try
+            {
+                var staticCatalog = await _coordinator.EnsureConnectedAsync(provider, backgroundRefreshIfWarm: false, expectedGeneration: gen);
+                if (_coordinator.IsCurrentSelection(provider, gen))
+                {
+                    ApplyCatalog(staticCatalog);
+                    StatusText.Text = $"已切换至 {label}（下次翻译时按需启动）";
+                }
+            }
+            catch (Exception ex)
+            {
+                if (_coordinator.IsCurrentSelection(provider, gen))
+                    StatusText.Text = $"切换 {label} 失败：{ex.Message}";
+            }
+            return;
         }
+
+        ModelCombo.ItemsSource = null;
+        EffortCombo.ItemsSource = null;
+
+        LoadingBar.Visibility = Visibility.Visible;
+        StatusText.Text = $"首次连接 {label} 并同步模型列表...";
 
         try
         {
-            var catalog = await _coordinator.EnsureConnectedAsync(provider, backgroundRefreshIfWarm: true, expectedGeneration: gen);
+            var catalog = await _coordinator.EnsureConnectedAsync(provider, backgroundRefreshIfWarm: false, expectedGeneration: gen);
             if (!_coordinator.IsCurrentSelection(provider, gen)) return;
 
             ApplyCatalog(catalog);
-            StatusText.Text = isWarm
-                ? $"已瞬切至 {label}（后台同步最新模型列表）"
-                : $"已切换到 {label}（{catalog.Models.Count} 个模型可用）";
+            StatusText.Text = $"已切换到 {label}（{catalog.Models.Count} 个模型可用）";
         }
         catch (Exception ex)
         {

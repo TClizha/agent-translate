@@ -92,7 +92,7 @@ public partial class AddProviderDialog : Window
             支持的 driver 仅限以下 4 种：
             - "acp"（标准 Agent Client Protocol）
             - "codex-app-server"（Codex App Server）
-            - "claude-stream-json"（Claude Code 双向 stream-json）
+            - "claude-stream-json"（Claude CLI 双向 stream-json）
             - "pi-rpc"（Pi 双向 JSONL RPC）
 
             参考模板：

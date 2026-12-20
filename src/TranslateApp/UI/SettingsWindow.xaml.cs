@@ -88,6 +88,7 @@ public partial class SettingsWindow : Window
                     DefaultModel = existing.DefaultModel,
                     DefaultEffort = existing.DefaultEffort,
                     TrustedPresetHash = existing.TrustedPresetHash,
+                    RiskNoticeAcknowledged = existing.RiskNoticeAcknowledged,
                     ExtraOptions = new Dictionary<string, string>(existing.ExtraOptions, StringComparer.OrdinalIgnoreCase)
                 };
             }
@@ -360,19 +361,51 @@ public partial class SettingsWindow : Window
         var def = _currentEditingProvider;
         var cfg = _stagedProviders[def.Id];
 
-        if (cfg.Enabled && !ConfirmTrustForCustomPreset(def, cfg))
+        if (cfg.Enabled)
         {
-            _suppressEvents = true;
-            try
+            if (!def.IsBuiltIn && !ConfirmTrustForCustomPreset(def, cfg))
             {
-                cfg.Enabled = false;
-                ProviderEnabledCheck.IsChecked = false;
+                _suppressEvents = true;
+                try
+                {
+                    cfg.Enabled = false;
+                    ProviderEnabledCheck.IsChecked = false;
+                }
+                finally
+                {
+                    _suppressEvents = false;
+                }
+                SetHint($"已取消启用未信任的自定义预设「{def.DisplayName}」", isError: false);
             }
-            finally
+            else if (def.IsBuiltIn &&
+                     !cfg.RiskNoticeAcknowledged &&
+                     ProviderRegistry.TryGetBuiltInRiskNotice(def.Id, out var riskTitle, out var riskMsg))
             {
-                _suppressEvents = false;
+                var ack = System.Windows.MessageBox.Show(
+                    this,
+                    riskMsg,
+                    riskTitle,
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning);
+                if (ack == MessageBoxResult.Yes)
+                {
+                    cfg.RiskNoticeAcknowledged = true;
+                }
+                else
+                {
+                    _suppressEvents = true;
+                    try
+                    {
+                        cfg.Enabled = false;
+                        ProviderEnabledCheck.IsChecked = false;
+                    }
+                    finally
+                    {
+                        _suppressEvents = false;
+                    }
+                    SetHint($"已取消启用「{def.DisplayName}」", isError: false);
+                }
             }
-            SetHint($"已取消启用未信任的自定义预设「{def.DisplayName}」", isError: false);
         }
 
         RefreshDefaultProviderCombo((DefaultProviderCombo.SelectedItem as ProviderDefinition)?.Id);
@@ -641,6 +674,7 @@ public partial class SettingsWindow : Window
             dst.DefaultModel = staged.DefaultModel;
             dst.DefaultEffort = staged.DefaultEffort;
             dst.TrustedPresetHash = staged.TrustedPresetHash;
+            dst.RiskNoticeAcknowledged = staged.RiskNoticeAcknowledged;
             dst.ExtraOptions = new Dictionary<string, string>(staged.ExtraOptions, StringComparer.OrdinalIgnoreCase);
 
             s.SetSelectedModel(id, staged.DefaultModel);
