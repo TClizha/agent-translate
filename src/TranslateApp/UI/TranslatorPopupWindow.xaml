@@ -123,13 +123,11 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <ComboBox x:Name="ProviderCombo"
                                   Style="{StaticResource DarkCombo}"
-                                  Width="102"
+                                  Width="104"
                                   Margin="0,0,6,0"
+                                  DisplayMemberPath="CompactLabel"
                                   ToolTip="切换后端引擎"
-                                  SelectionChanged="OnProviderChanged">
-                            <ComboBoxItem Content="Antigravity" Tag="Antigravity" />
-                            <ComboBoxItem Content="Codex" Tag="Codex" />
-                        </ComboBox>
+                                  SelectionChanged="OnProviderChanged" />
 
                         <ComboBox x:Name="ModelCombo"
                                   Style="{StaticResource DarkCombo}"

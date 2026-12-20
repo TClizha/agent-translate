@@ -16,11 +16,13 @@ public sealed class SettingsService
 
     public bool IsPortableMode { get; }
     public string DataDirectory { get; }
+    public string ProvidersDirectory { get; }
     public string SettingsPath { get; }
     public string ModelCachePath { get; }
     public string DatabasePath { get; }
     public string ThumbnailsDirectory { get; }
     public string WorkspaceRoot { get; }
+    public ProviderRegistry Registry { get; }
 
     public AppSettings Current { get; private set; }
 
@@ -47,12 +49,14 @@ public sealed class SettingsService
 
         Directory.CreateDirectory(DataDirectory);
 
+        ProvidersDirectory = Path.Combine(DataDirectory, "providers");
         SettingsPath = Path.Combine(DataDirectory, "settings.json");
         ModelCachePath = Path.Combine(DataDirectory, "model-cache.json");
         DatabasePath = Path.Combine(DataDirectory, "history.db");
         ThumbnailsDirectory = Path.Combine(DataDirectory, "thumbnails");
         Directory.CreateDirectory(ThumbnailsDirectory);
 
+        Registry = new ProviderRegistry(ProvidersDirectory);
         WorkspaceRoot = ResolveWorkspaceRoot(DataDirectory);
         Current = Load();
     }
@@ -67,8 +71,10 @@ public sealed class SettingsService
                 var loaded = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions);
                 if (loaded != null)
                 {
+                    var migrated = loaded.MigrateLegacyV1FieldsIfNeeded();
                     NormalizeDefaults(loaded);
                     loaded.InitializeRuntimeFromDefaults();
+                    if (migrated) Save(loaded);
                     return loaded;
                 }
             }
@@ -94,15 +100,25 @@ public sealed class SettingsService
         File.Move(tmpPath, SettingsPath, overwrite: true);
     }
 
-    public ModelCatalog? LoadCachedCatalog(ProviderKind provider)
+    public ModelCatalog? LoadCachedCatalog(string providerId)
     {
         try
         {
             if (!File.Exists(ModelCachePath)) return null;
             var json = File.ReadAllText(ModelCachePath);
-            var map = JsonSerializer.Deserialize<Dictionary<string, ModelCatalog>>(json, JsonOptions);
-            if (map != null && map.TryGetValue(provider.ToString(), out var catalog) && catalog.Models.Count > 0)
-                return catalog;
+            var rawMap = JsonSerializer.Deserialize<Dictionary<string, ModelCatalog>>(json, JsonOptions);
+            if (rawMap == null) return null;
+
+            foreach (var (key, catalog) in rawMap)
+            {
+                if (string.Equals(ModelCatalog.NormalizeLegacyProviderId(key), providerId, StringComparison.OrdinalIgnoreCase)
+                    && catalog.Models.Count > 0)
+                {
+                    return string.IsNullOrWhiteSpace(catalog.ProviderId)
+                        ? catalog with { ProviderId = providerId }
+                        : catalog;
+                }
+            }
         }
         catch
         {
@@ -115,20 +131,25 @@ public sealed class SettingsService
     {
         try
         {
-            Dictionary<string, ModelCatalog> map;
+            var map = new Dictionary<string, ModelCatalog>(StringComparer.OrdinalIgnoreCase);
             if (File.Exists(ModelCachePath))
             {
                 var existing = File.ReadAllText(ModelCachePath);
-                map = JsonSerializer.Deserialize<Dictionary<string, ModelCatalog>>(existing, JsonOptions)
-                    ?? new Dictionary<string, ModelCatalog>();
-            }
-            else
-            {
-                map = new Dictionary<string, ModelCatalog>();
+                var parsed = JsonSerializer.Deserialize<Dictionary<string, ModelCatalog>>(existing, JsonOptions);
+                if (parsed != null)
+                {
+                    foreach (var (k, v) in parsed)
+                    {
+                        var normKey = ModelCatalog.NormalizeLegacyProviderId(k);
+                        map[normKey] = string.IsNullOrWhiteSpace(v.ProviderId) ? v with { ProviderId = normKey } : v;
+                    }
+                }
             }
 
-            map[catalog.Provider.ToString()] = catalog;
-            File.WriteAllText(ModelCachePath, JsonSerializer.Serialize(map, JsonOptions));
+            map[catalog.ProviderId] = catalog;
+            var tmpPath = ModelCachePath + ".tmp";
+            File.WriteAllText(tmpPath, JsonSerializer.Serialize(map, JsonOptions));
+            File.Move(tmpPath, ModelCachePath, overwrite: true);
         }
         catch
         {
@@ -136,41 +157,15 @@ public sealed class SettingsService
         }
     }
 
-    public string? ResolveAgyBinary()
+    public string? ResolveProviderBinary(string providerId)
     {
-        if (!string.IsNullOrWhiteSpace(Current.AntigravityBinaryPath) && File.Exists(Current.AntigravityBinaryPath))
-            return Current.AntigravityBinaryPath;
-
-        var candidates = new[]
-        {
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "agy", "bin", "agy.exe"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin", "agy.exe"),
-            FindOnPath("agy.exe"),
-            FindOnPath("agy.cmd"),
-        };
-
-        return candidates.FirstOrDefault(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p));
+        var def = Registry.GetById(providerId);
+        if (def == null) return null;
+        var cfg = Current.GetOrCreateProvider(def.Id, Registry.IsProviderEnabled(def, Current));
+        return ProviderRegistry.ResolveBinaryPath(def, cfg);
     }
 
-    public string? ResolveCodexBinary()
-    {
-        if (!string.IsNullOrWhiteSpace(Current.CodexBinaryPath) && File.Exists(Current.CodexBinaryPath))
-            return Current.CodexBinaryPath;
-
-        var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        var candidates = new[]
-        {
-            FindOnPath("codex.exe"),
-            FindOnPath("codex.cmd"),
-            Path.Combine(appData, "npm", "codex.cmd"),
-            Path.Combine(localAppData, "Programs", "codex", "codex.exe"),
-        };
-
-        return candidates.FirstOrDefault(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p));
-    }
-
-    private static void NormalizeDefaults(AppSettings s)
+    private void NormalizeDefaults(AppSettings s)
     {
         if (s.CacheRetentionDays < 1) s.CacheRetentionDays = 30;
         if (s.MaxTurnsPerSession < 2) s.MaxTurnsPerSession = 10;
@@ -179,7 +174,25 @@ public sealed class SettingsService
         if (string.IsNullOrWhiteSpace(s.TargetLanguage)) s.TargetLanguage = "Simplified Chinese";
         if (string.IsNullOrWhiteSpace(s.TextHotkey)) s.TextHotkey = "Alt+Q";
         if (string.IsNullOrWhiteSpace(s.ScreenshotHotkey)) s.ScreenshotHotkey = "Alt+W";
-        if (string.IsNullOrWhiteSpace(s.AntigravityAgentName)) s.AntigravityAgentName = "translator";
+
+        // Ensure all built-in Antigravity defaults exist for fresh installs
+        var agy = s.GetOrCreateProvider("antigravity", defaultEnabled: true);
+        if (string.IsNullOrWhiteSpace(agy.GetOption("agentName")))
+            agy.SetOption("agentName", "translator");
+        if (string.IsNullOrWhiteSpace(agy.DefaultEffort))
+            agy.DefaultEffort = "low";
+
+        if (string.IsNullOrWhiteSpace(s.DefaultProviderId) || Registry.GetById(s.DefaultProviderId) == null)
+        {
+            s.DefaultProviderId = Registry.GetEnabledProviders(s).FirstOrDefault()?.Id ?? "antigravity";
+        }
+    }
+
+    private enum LegacyDbCheckState
+    {
+        ConfirmedEmpty,
+        ConfirmedNonEmpty,
+        UnreadableOrUnknown
     }
 
     private static void MigrateLegacyDataIfNeeded(string targetDir)
@@ -200,8 +213,14 @@ public sealed class SettingsService
             var dstDb = Path.Combine(targetDir, "history.db");
             var isRetry = File.Exists(inProgressPath);
 
-            // If this is a clean, already-populated AgentTranslate directory (and not recovering from an interrupted migration), skip.
-            if (!isRetry && File.Exists(dstSettings) && File.Exists(dstDb))
+            var dstDbState = File.Exists(dstDb) ? CheckHistoryDbState(dstDb) : LegacyDbCheckState.ConfirmedEmpty;
+
+            // Abort automatic replacement if target DB is unreadable/locked/corrupt (never destroy user data, B6)
+            if (File.Exists(dstDb) && dstDbState == LegacyDbCheckState.UnreadableOrUnknown)
+                return;
+
+            // Skip if target already has active non-empty history
+            if (!isRetry && File.Exists(dstSettings) && dstDbState == LegacyDbCheckState.ConfirmedNonEmpty)
                 return;
 
             Directory.CreateDirectory(targetDir);
@@ -221,9 +240,11 @@ public sealed class SettingsService
                 }
             }
 
-            // 2. Use SQLite Backup API into a temp file, verify integrity, normalize thumbnail file names, then move atomically
+            // 2. Use SQLite Backup API into a temp file, verify integrity, normalize thumbnail file names,
+            //    and replace only if target DB does not exist OR is strictly ConfirmedEmpty (backed up first, B6).
             var legacyDb = Path.Combine(legacyDir, "history.db");
-            if (File.Exists(legacyDb) && !File.Exists(dstDb))
+            var canReplaceTargetDb = !File.Exists(dstDb) || (isRetry && dstDbState == LegacyDbCheckState.ConfirmedEmpty);
+            if (File.Exists(legacyDb) && canReplaceTargetDb)
             {
                 CleanupTempSqliteFiles(tmpDb);
 
@@ -270,7 +291,44 @@ public sealed class SettingsService
                     }
                 }
                 SqliteConnection.ClearAllPools();
-                File.Move(tmpDb, dstDb, overwrite: false);
+
+                // Safe backup-then-swap when replacing a confirmed-empty target DB (never destructive delete before move)
+                var backupSuffix = $".empty-bak-{Guid.NewGuid():N}";
+                var backedUpFiles = new List<(string Orig, string Backup)>();
+                try
+                {
+                    foreach (var suffix in new[] { "", "-wal", "-shm" })
+                    {
+                        var orig = dstDb + suffix;
+                        if (File.Exists(orig))
+                        {
+                            var bak = orig + backupSuffix;
+                            File.Move(orig, bak, overwrite: false);
+                            backedUpFiles.Add((orig, bak));
+                        }
+                    }
+
+                    File.Move(tmpDb, dstDb, overwrite: false);
+
+                    foreach (var (_, bak) in backedUpFiles)
+                    {
+                        try { if (File.Exists(bak)) File.Delete(bak); } catch { }
+                    }
+                }
+                catch
+                {
+                    // Rollback backed-up files if move failed
+                    foreach (var (orig, bak) in backedUpFiles)
+                    {
+                        try
+                        {
+                            if (!File.Exists(orig) && File.Exists(bak))
+                                File.Move(bak, orig, overwrite: false);
+                        }
+                        catch { }
+                    }
+                    throw;
+                }
             }
 
             // 3. Copy model cache & settings last, then write completion marker and remove in-progress flag
@@ -287,9 +345,32 @@ public sealed class SettingsService
         }
         catch
         {
-            // Clean up any partial temporary database so next startup can safely retry
             SqliteConnection.ClearAllPools();
             CleanupTempSqliteFiles(tmpDb);
+        }
+    }
+
+    private static LegacyDbCheckState CheckHistoryDbState(string dbPath)
+    {
+        try
+        {
+            if (!File.Exists(dbPath)) return LegacyDbCheckState.ConfirmedEmpty;
+            var cs = new SqliteConnectionStringBuilder { DataSource = dbPath, Mode = SqliteOpenMode.ReadOnly }.ToString();
+            using var conn = new SqliteConnection(cs);
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT COUNT(*) FROM translations;";
+            var count = Convert.ToInt64(cmd.ExecuteScalar());
+            return count > 0 ? LegacyDbCheckState.ConfirmedNonEmpty : LegacyDbCheckState.ConfirmedEmpty;
+        }
+        catch
+        {
+            // Never assume empty on read error, lock, or corruption (B6)
+            return LegacyDbCheckState.UnreadableOrUnknown;
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
         }
     }
 
@@ -302,16 +383,12 @@ public sealed class SettingsService
                 var p = basePath + suffix;
                 if (File.Exists(p)) File.Delete(p);
             }
-            catch
-            {
-                // Ignore temp cleanup failure
-            }
+            catch { }
         }
     }
 
     private static string ResolveWorkspaceRoot(string dataDirectory)
     {
-        // Always use a trusted workspace inside DataDirectory so untrusted parent folders cannot hijack agent.md
         var trustedAgentDir = Path.Combine(dataDirectory, ".agents", "agents", "translator");
         Directory.CreateDirectory(trustedAgentDir);
         var agentMd = Path.Combine(trustedAgentDir, "agent.md");
@@ -334,24 +411,5 @@ public sealed class SettingsService
         }
 
         return dataDirectory;
-    }
-
-    private static string? FindOnPath(string fileName)
-    {
-        var pathEnv = Environment.GetEnvironmentVariable("PATH");
-        if (string.IsNullOrWhiteSpace(pathEnv)) return null;
-        foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-        {
-            try
-            {
-                var full = Path.Combine(dir.Trim(), fileName);
-                if (File.Exists(full)) return full;
-            }
-            catch
-            {
-                // Ignore malformed PATH segments
-            }
-        }
-        return null;
     }
 }

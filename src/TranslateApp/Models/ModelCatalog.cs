@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace AgyTranslate.Models;
 
 public sealed record ModelOption(
@@ -9,12 +11,49 @@ public sealed record ModelOption(
     public override string ToString() => DisplayName;
 }
 
-public sealed record ModelCatalog(
-    ProviderKind Provider,
-    IReadOnlyList<ModelOption> Models,
-    IReadOnlyList<string> GlobalEfforts,
-    string? DefaultModelId,
-    string? DefaultEffort);
+public sealed record ModelCatalog
+{
+    public string ProviderId { get; init; } = string.Empty;
+    public IReadOnlyList<ModelOption> Models { get; init; } = [];
+    public IReadOnlyList<string> GlobalEfforts { get; init; } = [];
+    public string? DefaultModelId { get; init; }
+    public string? DefaultEffort { get; init; }
+
+    // Legacy v0.1 cache compatibility ("Provider": "Antigravity" | "Codex")
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Provider
+    {
+        get => null;
+        init
+        {
+            if (string.IsNullOrWhiteSpace(ProviderId) && !string.IsNullOrWhiteSpace(value))
+                ProviderId = NormalizeLegacyProviderId(value);
+        }
+    }
+
+    public ModelCatalog() { }
+
+    public ModelCatalog(
+        string providerId,
+        IReadOnlyList<ModelOption> models,
+        IReadOnlyList<string> globalEfforts,
+        string? defaultModelId,
+        string? defaultEffort)
+    {
+        ProviderId = providerId;
+        Models = models;
+        GlobalEfforts = globalEfforts;
+        DefaultModelId = defaultModelId;
+        DefaultEffort = defaultEffort;
+    }
+
+    public static string NormalizeLegacyProviderId(string raw) => raw.Trim().ToLowerInvariant() switch
+    {
+        "antigravity" => "antigravity",
+        "codex" => "codex",
+        var other => other
+    };
+}
 
 public enum TranslationSourceKind
 {
@@ -37,7 +76,7 @@ public sealed record TranslationUsage(
 
 public sealed record TranslationResult(
     string TranslatedText,
-    ProviderKind Provider,
+    string ProviderId,
     string ModelId,
     string Effort,
     bool FromCache,

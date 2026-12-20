@@ -18,7 +18,8 @@ public partial class TranslatorPopupWindow : Window
     private readonly HistoryCacheService _cache;
     private readonly EngineCoordinator _coordinator;
 
-    private bool _suppressSelectionEvents;
+    private int _suppressEventsDepth;
+    private bool IsSuppressingEvents => _suppressEventsDepth > 0;
     private bool _historyOpen;
     private bool _isTranslating;
     private bool _showingMathView;
@@ -27,7 +28,7 @@ public partial class TranslatorPopupWindow : Window
     private DateTime _ignoreDeactivateUntil = DateTime.MinValue;
 
     public event Action? SettingsRequested;
-    public event Action<ProviderKind>? ProviderChangedExternally;
+    public event Action<string>? ProviderChangedExternally;
 
     public TranslatorPopupWindow(
         SettingsService settings,
@@ -43,10 +44,10 @@ public partial class TranslatorPopupWindow : Window
         Height = Math.Max(300, _settings.Current.WindowHeight);
         UpdatePinVisual();
         SyncTargetLanguageSelection();
-        SyncProviderSelection(_settings.Current.ActiveProvider);
+        ReloadProviders();
 
         // Immediately hydrate model dropdown from local SWR cache on startup
-        var initialCatalog = _coordinator.GetCachedOrLiveCatalog(_settings.Current.ActiveProvider);
+        var initialCatalog = _coordinator.GetCachedOrLiveCatalog(_settings.Current.ActiveProviderId);
         if (initialCatalog != null) ApplyCatalog(initialCatalog);
 
         _coordinator.CatalogUpdated += catalog => Dispatcher.Invoke(() => ApplyCatalog(catalog));
@@ -117,45 +118,79 @@ public partial class TranslatorPopupWindow : Window
         Hide();
     }
 
-    public void SyncProviderSelection(ProviderKind provider)
+    public void ReloadProviders()
     {
-        _suppressSelectionEvents = true;
+        _suppressEventsDepth++;
         try
         {
-            foreach (ComboBoxItem item in ProviderCombo.Items)
+            var enabled = _settings.Registry.GetEnabledProviders(_settings.Current);
+            ProviderCombo.ItemsSource = enabled;
+            SyncProviderSelection(_settings.Current.ActiveProviderId);
+        }
+        finally
+        {
+            _suppressEventsDepth--;
+        }
+    }
+
+    public void SyncProviderSelection(string providerId)
+    {
+        _suppressEventsDepth++;
+        try
+        {
+            if (ProviderCombo.ItemsSource is IEnumerable<ProviderDefinition> items)
             {
-                if (string.Equals(item.Tag?.ToString(), provider.ToString(), StringComparison.OrdinalIgnoreCase))
+                var matched = items.FirstOrDefault(p => string.Equals(p.Id, providerId, StringComparison.OrdinalIgnoreCase))
+                    ?? items.FirstOrDefault();
+                ProviderCombo.SelectedItem = matched;
+                if (matched != null)
                 {
-                    ProviderCombo.SelectedItem = item;
-                    break;
+                    EffortCombo.Visibility = matched.Capabilities.SupportsEffort ? Visibility.Visible : Visibility.Collapsed;
                 }
             }
         }
         finally
         {
-            _suppressSelectionEvents = false;
+            _suppressEventsDepth--;
         }
     }
 
     public void ApplyCatalog(ModelCatalog catalog)
     {
-        _suppressSelectionEvents = true;
+        // Never allow a late-arriving catalog from a previously abandoned provider to hijack UI selection (B5)
+        if (!string.Equals(catalog.ProviderId, _settings.Current.ActiveProviderId, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        _suppressEventsDepth++;
         try
         {
-            SyncProviderSelection(catalog.Provider);
+            SyncProviderSelection(catalog.ProviderId);
 
             ModelCombo.ItemsSource = catalog.Models;
-            var savedModel = _settings.Current.GetSelectedModel(catalog.Provider);
-            var matchedModel = catalog.Models.FirstOrDefault(m => m.Id == savedModel)
-                ?? catalog.Models.FirstOrDefault(m => m.Id == catalog.DefaultModelId)
-                ?? catalog.Models.FirstOrDefault();
+            var savedModel = _settings.Current.GetSelectedModel(catalog.ProviderId);
+            ModelOption? matchedModel;
+            if (string.IsNullOrWhiteSpace(savedModel))
+            {
+                // Only auto-select default when no explicit model was chosen yet (B4-R2)
+                matchedModel = catalog.Models.FirstOrDefault(m => m.Id == catalog.DefaultModelId)
+                    ?? catalog.Models.FirstOrDefault();
+            }
+            else
+            {
+                // If user's explicit model is missing from the refreshed catalog, DO NOT silently switch to another model/provider (B4-R2)
+                matchedModel = catalog.Models.FirstOrDefault(m => string.Equals(m.Id, savedModel, StringComparison.Ordinal));
+                if (matchedModel == null && !_isTranslating)
+                {
+                    StatusText.Text = $"原选模型 ({savedModel}) 已不可用，请在上方重新选择模型";
+                }
+            }
             ModelCombo.SelectedItem = matchedModel;
 
             RefreshEffortOptions(matchedModel, catalog);
         }
         finally
         {
-            _suppressSelectionEvents = false;
+            _suppressEventsDepth--;
         }
     }
 
@@ -208,12 +243,13 @@ public partial class TranslatorPopupWindow : Window
         RetranslateButton.IsEnabled = false;
         CopyButton.Content = "📋 复制";
 
-        var provider = _settings.Current.ActiveProvider;
-        var model = _settings.Current.GetSelectedModel(provider);
-        var effort = _settings.Current.GetSelectedEffort(provider);
+        var provider = (ProviderCombo.SelectedItem as ProviderDefinition)?.Id ?? _settings.Current.ActiveProviderId;
+        var providerLabel = _coordinator.GetDisplayLabel(provider);
+        var model = (ModelCombo.SelectedItem as ModelOption)?.Id ?? _settings.Current.GetSelectedModel(provider);
+        var effort = (EffortCombo.SelectedItem as string) ?? _settings.Current.GetSelectedEffort(provider);
         StatusText.Text = req.BypassCache
             ? $"正在使用 {model} ({effort}) 重新翻译..."
-            : $"正在翻译 ({provider})...";
+            : $"正在翻译 ({providerLabel})...";
 
         try
         {
@@ -223,7 +259,10 @@ public partial class TranslatorPopupWindow : Window
                 {
                     ResultTextBox.AppendText(delta);
                     ResultTextBox.ScrollToEnd();
-                }));
+                }),
+                explicitProviderId: provider,
+                explicitModelId: model,
+                explicitEffort: effort);
 
             var finalText = !string.IsNullOrEmpty(result.TranslatedText)
                 ? result.TranslatedText
@@ -238,7 +277,8 @@ public partial class TranslatorPopupWindow : Window
             {
                 var ttft = result.TtftMs.HasValue ? $"{result.TtftMs.Value / 1000.0:F2}s / " : string.Empty;
                 var tok = result.Usage != null ? $" · {result.Usage.InputTokens}t" : string.Empty;
-                StatusText.Text = $"{result.ModelId} ({result.Effort}) · {ttft}{result.ElapsedMs / 1000.0:F2}s{tok}";
+                var effortTag = string.IsNullOrWhiteSpace(result.Effort) ? string.Empty : $" ({result.Effort})";
+                StatusText.Text = $"{result.ModelId}{effortTag} · {ttft}{result.ElapsedMs / 1000.0:F2}s{tok}";
             }
 
             if (_historyOpen) ReloadHistoryList();
@@ -246,6 +286,11 @@ public partial class TranslatorPopupWindow : Window
         catch (OperationCanceledException)
         {
             StatusText.Text = "已切换为新翻译任务";
+        }
+        catch (NotSupportedException ex)
+        {
+            ShowPlainResultView($"{ex.Message}\n\n提示：请在左上角切换到支持识图的后端后，直接点击右下角「🔄 重翻」，无需重新截图。", hasMathToggle: false);
+            StatusText.Text = "当前后端不支持截图 · 切换后端后点「重翻」即可";
         }
         catch (Exception ex)
         {
@@ -309,12 +354,23 @@ public partial class TranslatorPopupWindow : Window
 
     private void RefreshEffortOptions(ModelOption? model, ModelCatalog? catalog)
     {
+        var provider = catalog?.ProviderId ?? _settings.Current.ActiveProviderId;
+        var def = _settings.Registry.GetById(provider);
+        var supportsEffort = def?.Capabilities.SupportsEffort ?? true;
+
         var list = model?.SupportedEfforts is { Count: > 0 }
             ? model.SupportedEfforts
-            : (catalog?.GlobalEfforts ?? ["low", "medium", "high"]);
+            : (catalog?.GlobalEfforts ?? []);
 
+        if (!supportsEffort || list.Count == 0)
+        {
+            EffortCombo.Visibility = Visibility.Collapsed;
+            EffortCombo.ItemsSource = null;
+            return;
+        }
+
+        EffortCombo.Visibility = Visibility.Visible;
         EffortCombo.ItemsSource = list;
-        var provider = catalog?.Provider ?? _settings.Current.ActiveProvider;
         var savedEffort = _settings.Current.GetSelectedEffort(provider);
         EffortCombo.SelectedItem = list.FirstOrDefault(e => string.Equals(e, savedEffort, StringComparison.OrdinalIgnoreCase))
             ?? list.FirstOrDefault(e => e == "low")
@@ -323,12 +379,15 @@ public partial class TranslatorPopupWindow : Window
 
     private async void OnProviderChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressSelectionEvents) return;
-        if (ProviderCombo.SelectedItem is not ComboBoxItem item) return;
-        if (!Enum.TryParse<ProviderKind>(item.Tag?.ToString(), out var provider)) return;
+        if (IsSuppressingEvents) return;
+        if (ProviderCombo.SelectedItem is not ProviderDefinition def) return;
 
-        _settings.Current.ActiveProvider = provider;
+        var provider = def.Id;
+        var label = def.CompactLabel;
+        var gen = _coordinator.BeginProviderSelection(provider);
         ProviderChangedExternally?.Invoke(provider);
+
+        EffortCombo.Visibility = def.Capabilities.SupportsEffort ? Visibility.Visible : Visibility.Collapsed;
 
         // 0ms SWR: immediately populate dropdown with cached or live catalog before connecting
         var cachedOrLive = _coordinator.GetCachedOrLiveCatalog(provider);
@@ -346,36 +405,40 @@ public partial class TranslatorPopupWindow : Window
         if (!isWarm)
         {
             LoadingBar.Visibility = Visibility.Visible;
-            StatusText.Text = $"正在连接 {provider} 并同步模型列表...";
+            StatusText.Text = $"正在连接 {label} 并同步模型列表...";
         }
 
         try
         {
-            var catalog = await _coordinator.EnsureConnectedAsync(provider, backgroundRefreshIfWarm: true);
+            var catalog = await _coordinator.EnsureConnectedAsync(provider, backgroundRefreshIfWarm: true, expectedGeneration: gen);
+            if (!_coordinator.IsCurrentSelection(provider, gen)) return;
+
             ApplyCatalog(catalog);
             StatusText.Text = isWarm
-                ? $"已瞬切至 {provider}（后台同步最新模型列表）"
-                : $"已切换到 {provider}（{catalog.Models.Count} 个模型可用）";
+                ? $"已瞬切至 {label}（后台同步最新模型列表）"
+                : $"已切换到 {label}（{catalog.Models.Count} 个模型可用）";
         }
         catch (Exception ex)
         {
-            StatusText.Text = $"切换 {provider} 失败：{ex.Message}";
+            if (_coordinator.IsCurrentSelection(provider, gen))
+                StatusText.Text = $"切换 {label} 失败：{ex.Message}";
         }
         finally
         {
-            if (!_isTranslating) LoadingBar.Visibility = Visibility.Collapsed;
+            if (!_isTranslating && _coordinator.IsCurrentSelection(provider, gen))
+                LoadingBar.Visibility = Visibility.Collapsed;
         }
     }
 
     private void OnModelChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressSelectionEvents) return;
+        if (IsSuppressingEvents) return;
         if (ModelCombo.SelectedItem is not ModelOption opt) return;
 
-        var provider = _settings.Current.ActiveProvider;
+        var provider = _settings.Current.ActiveProviderId;
         _settings.Current.SetSelectedModel(provider, opt.Id);
 
-        _suppressSelectionEvents = true;
+        _suppressEventsDepth++;
         try
         {
             RefreshEffortOptions(opt, _coordinator.CurrentCatalog);
@@ -384,22 +447,22 @@ public partial class TranslatorPopupWindow : Window
         }
         finally
         {
-            _suppressSelectionEvents = false;
+            _suppressEventsDepth--;
         }
     }
 
     private void OnEffortChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressSelectionEvents) return;
+        if (IsSuppressingEvents) return;
         if (EffortCombo.SelectedItem is not string eff) return;
 
-        var provider = _settings.Current.ActiveProvider;
+        var provider = _settings.Current.ActiveProviderId;
         _settings.Current.SetSelectedEffort(provider, eff);
     }
 
     private void OnTargetLangChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressSelectionEvents) return;
+        if (IsSuppressingEvents) return;
         if (TargetLangCombo.SelectedItem is not ComboBoxItem item) return;
         var lang = item.Tag?.ToString();
         if (string.IsNullOrWhiteSpace(lang)) return;
@@ -410,7 +473,7 @@ public partial class TranslatorPopupWindow : Window
 
     private void SyncTargetLanguageSelection()
     {
-        _suppressSelectionEvents = true;
+        _suppressEventsDepth++;
         try
         {
             foreach (ComboBoxItem item in TargetLangCombo.Items)
@@ -425,7 +488,7 @@ public partial class TranslatorPopupWindow : Window
         }
         finally
         {
-            _suppressSelectionEvents = false;
+            _suppressEventsDepth--;
         }
     }
 

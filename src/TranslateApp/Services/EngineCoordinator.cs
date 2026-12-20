@@ -7,17 +7,20 @@ public sealed class EngineCoordinator : IAsyncDisposable
 {
     private readonly SettingsService _settings;
     private readonly HistoryCacheService _cache;
-    private readonly Func<ProviderKind, ITranslationEngine> _engineFactory;
+    private readonly Func<string, ITranslationEngine> _engineFactory;
     private readonly SemaphoreSlim _poolLock = new(1, 1);
-    private readonly Dictionary<ProviderKind, EngineSlot> _pool = new();
+    private readonly Dictionary<string, EngineSlot> _pool = new(StringComparer.OrdinalIgnoreCase);
     private readonly System.Threading.Timer _maintenanceTimer;
 
     private CancellationTokenSource? _activeTurnCts;
+    private long _selectionGeneration;
     private int _disposed;
 
-    public ProviderKind ActiveProvider => _settings.Current.ActiveProvider;
-    public ModelCatalog? CurrentCatalog => GetCachedOrLiveCatalog(ActiveProvider);
-    public bool IsConnected => _pool.TryGetValue(ActiveProvider, out var slot) && slot.Engine.IsConnected;
+    public long SelectionGeneration => Volatile.Read(ref _selectionGeneration);
+    public string ActiveProviderId => _settings.Current.ActiveProviderId;
+    public ProviderDefinition? ActiveProviderDefinition => _settings.Registry.GetById(ActiveProviderId);
+    public ModelCatalog? CurrentCatalog => GetCachedOrLiveCatalog(ActiveProviderId);
+    public bool IsConnected => _pool.TryGetValue(ActiveProviderId, out var slot) && slot.Engine.IsConnected;
 
     public event Action<ModelCatalog>? CatalogUpdated;
     public event Action<string>? StatusChanged;
@@ -25,11 +28,11 @@ public sealed class EngineCoordinator : IAsyncDisposable
     public EngineCoordinator(
         SettingsService settings,
         HistoryCacheService cache,
-        Func<ProviderKind, ITranslationEngine>? engineFactory = null)
+        Func<string, ITranslationEngine>? engineFactory = null)
     {
         _settings = settings;
         _cache = cache;
-        _engineFactory = engineFactory ?? CreateDefaultEngine;
+        _engineFactory = engineFactory ?? (id => _settings.Registry.CreateEngine(id, _settings));
 
         // Periodic lightweight maintenance:
         // - Reset idle sessions after SessionIdleResetMinutes (default 5m, aligned with cloud KV cache TTL)
@@ -41,37 +44,67 @@ public sealed class EngineCoordinator : IAsyncDisposable
             TimeSpan.FromMinutes(1));
     }
 
-    private ITranslationEngine CreateDefaultEngine(ProviderKind kind) => kind switch
+    /// <summary>
+    /// Atomically updates active provider and advances monotonic selection generation so stale
+    /// slow-backend connection completions can never hijack the UI or active selection (B5).
+    /// </summary>
+    public long BeginProviderSelection(string providerId)
     {
-        ProviderKind.Antigravity => new AntigravityAcpEngine(_settings),
-        ProviderKind.Codex => new CodexAppServerEngine(_settings),
-        _ => throw new ArgumentOutOfRangeException(nameof(kind))
-    };
+        _settings.Current.ActiveProviderId = providerId;
+        return Interlocked.Increment(ref _selectionGeneration);
+    }
 
-    public ModelCatalog? GetCachedOrLiveCatalog(ProviderKind provider)
+    public bool IsCurrentSelection(string providerId, long expectedGeneration) =>
+        Volatile.Read(ref _selectionGeneration) == expectedGeneration &&
+        string.Equals(_settings.Current.ActiveProviderId, providerId, StringComparison.OrdinalIgnoreCase);
+
+    public string GetDisplayLabel(string providerId) =>
+        _settings.Registry.GetById(providerId)?.CompactLabel ?? providerId;
+
+    public ModelCatalog? GetCachedOrLiveCatalog(string providerId)
     {
-        if (_pool.TryGetValue(provider, out var slot) && slot.Engine.Catalog is { Models.Count: > 0 } live)
+        if (_pool.TryGetValue(providerId, out var slot) && slot.Engine.Catalog is { Models.Count: > 0 } live)
             return live;
-        return _settings.LoadCachedCatalog(provider);
+        return _settings.LoadCachedCatalog(providerId);
     }
 
     public async Task<ModelCatalog> EnsureConnectedAsync(
-        ProviderKind? provider = null,
+        string? providerId = null,
         bool backgroundRefreshIfWarm = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        long? expectedGeneration = null)
     {
-        var target = provider ?? _settings.Current.ActiveProvider;
+        string target;
+        long gen;
+        if (!string.IsNullOrWhiteSpace(providerId))
+        {
+            target = providerId;
+            if (expectedGeneration.HasValue)
+            {
+                gen = expectedGeneration.Value;
+            }
+            else if (!string.Equals(_settings.Current.ActiveProviderId, target, StringComparison.OrdinalIgnoreCase))
+            {
+                gen = BeginProviderSelection(target);
+            }
+            else
+            {
+                gen = SelectionGeneration;
+            }
+        }
+        else
+        {
+            target = _settings.Current.ActiveProviderId;
+            gen = SelectionGeneration;
+        }
+
+        var label = GetDisplayLabel(target);
         EngineSlot slot;
         bool wasAlreadyConnected;
 
         await _poolLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (_settings.Current.ActiveProvider != target)
-            {
-                _settings.Current.ActiveProvider = target;
-            }
-
             if (!_pool.TryGetValue(target, out slot!))
             {
                 slot = new EngineSlot(_engineFactory(target));
@@ -90,46 +123,62 @@ public sealed class EngineCoordinator : IAsyncDisposable
         {
             var liveCatalog = slot.Engine.Catalog!;
             ApplyDefaultSelectionIfMissing(target, liveCatalog);
-            StatusChanged?.Invoke($"已就绪 ({target})");
-            CatalogUpdated?.Invoke(liveCatalog);
-
-            if (backgroundRefreshIfWarm)
+            if (IsCurrentSelection(target, gen))
             {
-                _ = Task.Run(() => SilentRefreshCatalogAsync(target, slot));
+                StatusChanged?.Invoke($"已就绪 ({label})");
+                CatalogUpdated?.Invoke(liveCatalog);
+            }
+
+            if (backgroundRefreshIfWarm && slot.Engine.Capabilities.SupportsDynamicModelCatalog)
+            {
+                _ = Task.Run(() => SilentRefreshCatalogAsync(target, slot, gen));
             }
             return liveCatalog;
         }
 
-        // SWR: emit local cached catalog immediately if available so UI never goes blank
+        // SWR: emit local cached catalog immediately if still current selection
         var cached = _settings.LoadCachedCatalog(target);
         if (cached != null)
         {
             ApplyDefaultSelectionIfMissing(target, cached);
-            CatalogUpdated?.Invoke(cached);
+            if (IsCurrentSelection(target, gen))
+            {
+                CatalogUpdated?.Invoke(cached);
+            }
         }
 
-        StatusChanged?.Invoke($"正在连接 {target} 并同步模型列表...");
+        if (IsCurrentSelection(target, gen))
+            StatusChanged?.Invoke($"正在连接 {label} 并同步模型列表...");
+
         var catalog = await slot.Engine.ConnectAsync(ct).ConfigureAwait(false);
         slot.LastUsedUtc = DateTimeOffset.UtcNow;
 
-        _settings.SaveCachedCatalog(catalog);
+        if (catalog.Models.Count > 0)
+            _settings.SaveCachedCatalog(catalog);
         ApplyDefaultSelectionIfMissing(target, catalog);
-        StatusChanged?.Invoke($"已就绪 ({target})");
-        CatalogUpdated?.Invoke(catalog);
+
+        // Guard UI notifications by monotonic generation so slow backends never overwrite a newer selection (B5)
+        if (IsCurrentSelection(target, gen))
+        {
+            StatusChanged?.Invoke($"已就绪 ({label})");
+            CatalogUpdated?.Invoke(catalog);
+        }
         return catalog;
     }
 
-    public async Task<ModelCatalog> RestartAndRefreshAsync(ProviderKind? provider = null, CancellationToken ct = default)
+    public async Task<ModelCatalog> RestartAndRefreshAsync(string? providerId = null, CancellationToken ct = default)
     {
-        var target = provider ?? _settings.Current.ActiveProvider;
+        var target = string.IsNullOrWhiteSpace(providerId) ? _settings.Current.ActiveProviderId : providerId;
+        var gen = SelectionGeneration;
+        var label = GetDisplayLabel(target);
         EngineSlot? oldSlot = null;
 
         await _poolLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (_pool.Remove(target, out oldSlot))
+            if (_pool.Remove(target, out oldSlot) && IsCurrentSelection(target, gen))
             {
-                StatusChanged?.Invoke($"正在重启 {target} 并刷新模型列表...");
+                StatusChanged?.Invoke($"正在重启 {label} 并刷新模型列表...");
             }
         }
         finally
@@ -142,10 +191,30 @@ public sealed class EngineCoordinator : IAsyncDisposable
             await oldSlot.Engine.DisposeAsync().ConfigureAwait(false);
         }
 
-        return await EnsureConnectedAsync(target, backgroundRefreshIfWarm: false, ct: ct).ConfigureAwait(false);
+        return await EnsureConnectedAsync(target, backgroundRefreshIfWarm: false, ct: ct, expectedGeneration: gen).ConfigureAwait(false);
     }
 
-    private async Task SilentRefreshCatalogAsync(ProviderKind target, EngineSlot slot)
+    public async Task DisposeAllEnginesAsync()
+    {
+        List<EngineSlot> all;
+        await _poolLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            all = _pool.Values.ToList();
+            _pool.Clear();
+        }
+        finally
+        {
+            _poolLock.Release();
+        }
+
+        foreach (var slot in all)
+        {
+            try { await slot.Engine.DisposeAsync().ConfigureAwait(false); } catch { }
+        }
+    }
+
+    private async Task SilentRefreshCatalogAsync(string target, EngineSlot slot, long gen)
     {
         try
         {
@@ -154,17 +223,14 @@ public sealed class EngineCoordinator : IAsyncDisposable
             if (refreshed.Models.Count > 0)
             {
                 _settings.SaveCachedCatalog(refreshed);
-                if (ActiveProvider == target)
+                if (IsCurrentSelection(target, gen))
                 {
                     ApplyDefaultSelectionIfMissing(target, refreshed);
                     CatalogUpdated?.Invoke(refreshed);
                 }
             }
         }
-        catch
-        {
-            // Background refresh is best-effort; keep current working catalog
-        }
+        catch { }
     }
 
     public void CancelActiveTranslation()
@@ -179,8 +245,17 @@ public sealed class EngineCoordinator : IAsyncDisposable
     public async Task<TranslationResult> TranslateAsync(
         TranslationRequest request,
         Action<string> onDelta,
-        CancellationToken externalCt = default)
+        CancellationToken externalCt = default,
+        string? explicitProviderId = null,
+        string? explicitModelId = null,
+        string? explicitEffort = null)
     {
+        // Freeze immutable provider/model/effort snapshot at turn start (B5)
+        var gen = SelectionGeneration;
+        var provider = string.IsNullOrWhiteSpace(explicitProviderId) ? _settings.Current.ActiveProviderId : explicitProviderId;
+        var modelId = explicitModelId ?? _settings.Current.GetSelectedModel(provider);
+        var effort = explicitEffort ?? _settings.Current.GetSelectedEffort(provider);
+
         CancelActiveTranslation();
         var turnCts = CancellationTokenSource.CreateLinkedTokenSource(externalCt);
         _activeTurnCts = turnCts;
@@ -199,10 +274,9 @@ public sealed class EngineCoordinator : IAsyncDisposable
             {
                 sw.Stop();
                 onDelta(cached.TranslatedText);
-                Enum.TryParse<ProviderKind>(cached.Provider, true, out var cachedProvider);
                 return new TranslationResult(
                     TranslatedText: cached.TranslatedText,
-                    Provider: cachedProvider,
+                    ProviderId: ModelCatalog.NormalizeLegacyProviderId(cached.Provider),
                     ModelId: cached.ModelId,
                     Effort: cached.Effort,
                     FromCache: true,
@@ -212,24 +286,28 @@ public sealed class EngineCoordinator : IAsyncDisposable
             }
         }
 
-        // 2. Ensure active engine is connected in warm pool
-        var provider = _settings.Current.ActiveProvider;
-        await EnsureConnectedAsync(provider, backgroundRefreshIfWarm: false, ct: ct).ConfigureAwait(false);
+        // 2. Ensure the frozen target engine is connected without letting another switch redirect mid-turn
+        await EnsureConnectedAsync(provider, backgroundRefreshIfWarm: false, ct: ct, expectedGeneration: gen).ConfigureAwait(false);
+
+        // Re-read model/effort only if initially empty before first connect populated defaults
+        if (string.IsNullOrWhiteSpace(modelId)) modelId = _settings.Current.GetSelectedModel(provider);
+        if (string.IsNullOrWhiteSpace(effort)) effort = _settings.Current.GetSelectedEffort(provider);
 
         EngineSlot slot;
         await _poolLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            slot = _pool[provider];
+            if (!_pool.TryGetValue(provider, out slot!))
+            {
+                slot = new EngineSlot(_engineFactory(provider));
+                _pool[provider] = slot;
+            }
             slot.LastUsedUtc = DateTimeOffset.UtcNow;
         }
         finally
         {
             _poolLock.Release();
         }
-
-        var modelId = _settings.Current.GetSelectedModel(provider);
-        var effort = _settings.Current.GetSelectedEffort(provider);
 
         var result = await slot.Engine.TranslateAsync(request, modelId, effort, onDelta, ct).ConfigureAwait(false);
         slot.LastTranslationUtc = DateTimeOffset.UtcNow;
@@ -249,7 +327,7 @@ public sealed class EngineCoordinator : IAsyncDisposable
                 imagePngBytes: request.ImagePngBytes,
                 targetLanguage: request.TargetLanguage,
                 translatedText: result.TranslatedText,
-                provider: result.Provider,
+                providerId: result.ProviderId,
                 modelId: result.ModelId,
                 effort: result.Effort);
         }
@@ -271,12 +349,13 @@ public sealed class EngineCoordinator : IAsyncDisposable
         await _poolLock.WaitAsync().ConfigureAwait(false);
         try
         {
-            var active = ActiveProvider;
-            foreach (var (kind, slot) in _pool.ToList())
+            var active = ActiveProviderId;
+            foreach (var (providerId, slot) in _pool.ToList())
             {
-                if (kind != active && (now - slot.LastUsedUtc) >= engineIdleTtl)
+                if (!string.Equals(providerId, active, StringComparison.OrdinalIgnoreCase) &&
+                    (now - slot.LastUsedUtc) >= engineIdleTtl)
                 {
-                    _pool.Remove(kind);
+                    _pool.Remove(providerId);
                     toDispose.Add(slot);
                     continue;
                 }
@@ -312,54 +391,49 @@ public sealed class EngineCoordinator : IAsyncDisposable
                     _settings.SaveCachedCatalog(refreshed);
                 }
             }
-            catch
-            {
-                // Best-effort idle reset
-            }
+            catch { }
         }
     }
 
-    public bool IsInWarmPool(ProviderKind provider) => _pool.ContainsKey(provider);
+    public bool IsInWarmPool(string providerId) => _pool.ContainsKey(providerId);
 
-    public async Task<ModelCatalog> FetchCatalogForSettingsAsync(ProviderKind provider, CancellationToken ct = default)
+    /// <summary>
+    /// Probes models for SettingsWindow using a completely isolated throwaway engine & staged config snapshot,
+    /// immediately disposing the probe engine so cancelling Settings never leaves stray processes or mutates live config (W3-R1).
+    /// </summary>
+    public async Task<ModelCatalog> ProbeCatalogForSettingsAsync(
+        string providerId,
+        ProviderUserSettings stagedOverride,
+        CancellationToken ct = default)
     {
-        EngineSlot slot;
-        bool alreadyConnected;
-        await _poolLock.WaitAsync(ct).ConfigureAwait(false);
-        try
+        var snapshot = new ProviderUserSettings
         {
-            if (!_pool.TryGetValue(provider, out slot!))
-            {
-                slot = new EngineSlot(_engineFactory(provider));
-                _pool[provider] = slot;
-            }
-            slot.LastUsedUtc = DateTimeOffset.UtcNow;
-            alreadyConnected = slot.Engine.IsConnected && slot.Engine.Catalog != null;
-        }
-        finally
-        {
-            _poolLock.Release();
-        }
+            Enabled = stagedOverride.Enabled,
+            BinaryPath = stagedOverride.BinaryPath,
+            DefaultModel = stagedOverride.DefaultModel,
+            DefaultEffort = stagedOverride.DefaultEffort,
+            TrustedPresetHash = stagedOverride.TrustedPresetHash,
+            ExtraOptions = new Dictionary<string, string>(stagedOverride.ExtraOptions, StringComparer.OrdinalIgnoreCase)
+        };
 
-        var catalog = alreadyConnected
-            ? await slot.Engine.RefreshModelsAsync(ct).ConfigureAwait(false)
-            : await slot.Engine.ConnectAsync(ct).ConfigureAwait(false);
-
-        if (catalog.Models.Count > 0)
-            _settings.SaveCachedCatalog(catalog);
-
-        return catalog;
+        await using var probeEngine = _settings.Registry.CreateEngine(providerId, _settings, snapshot);
+        return await probeEngine.ConnectAsync(ct).ConfigureAwait(false);
     }
 
-    private void ApplyDefaultSelectionIfMissing(ProviderKind target, ModelCatalog catalog)
+    private void ApplyDefaultSelectionIfMissing(string target, ModelCatalog catalog)
     {
+        var def = _settings.Registry.GetById(target);
         var selectedModel = _settings.Current.GetSelectedModel(target);
-        if (string.IsNullOrWhiteSpace(selectedModel) || !catalog.Models.Any(m => m.Id == selectedModel))
+        // Only fill in a default model when unset; NEVER silently replace an explicit user selection with another model/provider (B4-R1)
+        if (string.IsNullOrWhiteSpace(selectedModel))
         {
-            var preferred = target == ProviderKind.Antigravity
-                ? catalog.Models.FirstOrDefault(m => m.Id.Contains("hydrogen", StringComparison.OrdinalIgnoreCase))?.Id
-                : catalog.DefaultModelId;
-            var fallback = preferred ?? catalog.Models.FirstOrDefault()?.Id ?? string.Empty;
+            string? preferred = null;
+            if (!string.IsNullOrWhiteSpace(def?.PreferredModelSubstring))
+            {
+                preferred = catalog.Models
+                    .FirstOrDefault(m => m.Id.Contains(def.PreferredModelSubstring, StringComparison.OrdinalIgnoreCase))?.Id;
+            }
+            var fallback = preferred ?? catalog.DefaultModelId ?? catalog.Models.FirstOrDefault()?.Id ?? string.Empty;
             _settings.Current.SetSelectedModel(target, fallback);
             if (string.IsNullOrWhiteSpace(_settings.Current.GetDefaultModel(target)))
             {
@@ -369,7 +443,7 @@ public sealed class EngineCoordinator : IAsyncDisposable
         }
 
         var selectedEffort = _settings.Current.GetSelectedEffort(target);
-        if (string.IsNullOrWhiteSpace(selectedEffort) || !catalog.GlobalEfforts.Contains(selectedEffort))
+        if (catalog.GlobalEfforts.Count > 0 && string.IsNullOrWhiteSpace(selectedEffort))
         {
             var preferredEffort = catalog.GlobalEfforts.Contains("low")
                 ? "low"
@@ -384,23 +458,7 @@ public sealed class EngineCoordinator : IAsyncDisposable
 
         await _maintenanceTimer.DisposeAsync().ConfigureAwait(false);
         CancelActiveTranslation();
-
-        List<EngineSlot> all;
-        await _poolLock.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            all = _pool.Values.ToList();
-            _pool.Clear();
-        }
-        finally
-        {
-            _poolLock.Release();
-        }
-
-        foreach (var slot in all)
-        {
-            try { await slot.Engine.DisposeAsync().ConfigureAwait(false); } catch { }
-        }
+        await DisposeAllEnginesAsync().ConfigureAwait(false);
         _poolLock.Dispose();
     }
 

@@ -4,7 +4,9 @@ namespace AgyTranslate.Services;
 
 public interface ITranslationEngine : IAsyncDisposable
 {
-    ProviderKind Kind { get; }
+    string ProviderId { get; }
+    ProviderDefinition Definition { get; }
+    EngineCapabilities Capabilities => Definition.Capabilities;
     bool IsConnected { get; }
     bool HasConversationHistory { get; }
     ModelCatalog? Catalog { get; }

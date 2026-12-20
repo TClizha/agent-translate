@@ -1,272 +1,156 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.IO;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace AgyTranslate.Services;
 
+/// <summary>
+/// JSON-RPC 2.0 over stdio built on top of <see cref="StdioProcessPipe"/>.
+/// Automatically rejects server-to-client tool/permission requests (-32601).
+/// </summary>
 public sealed class JsonRpcStdioClient : IAsyncDisposable
 {
-    private readonly Process _process;
-    private readonly StreamWriter _stdin;
-    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly StdioProcessPipe _pipe;
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonNode?>> _pending = new();
-    private readonly CancellationTokenSource _readerCts = new();
-    private readonly List<string> _recentStderr = new();
-    private readonly object _stderrLock = new();
     private long _nextId;
-    private Task? _stdoutTask;
-    private Task? _stderrTask;
     private int _disposed;
 
+    public bool IsAlive => Volatile.Read(ref _disposed) == 0 && _pipe.IsAlive;
+    public string LastStderr => _pipe.LastStderr;
+
     public event Action<string, JsonNode?>? NotificationReceived;
-    public event Func<long, string, JsonNode?, Task<JsonNode?>>? ServerRequestReceived;
-    public event Action<string>? Exited;
+    public event Action<int?>? Exited;
 
-    public bool IsAlive => !_process.HasExited;
-
-    public string RecentStderr
+    private JsonRpcStdioClient(StdioProcessPipe pipe)
     {
-        get
-        {
-            lock (_stderrLock) return string.Join("\n", _recentStderr);
-        }
+        _pipe = pipe;
+        _pipe.LineReceived += HandleLine;
+        _pipe.Exited += OnPipeExited;
     }
 
-    private JsonRpcStdioClient(Process process)
+    /// <summary>
+    /// Creates the client without starting the read loops yet so the engine can subscribe
+    /// to <see cref="NotificationReceived"/> and <see cref="Exited"/> before calling <see cref="StartReading"/> (W5-R1).
+    /// </summary>
+    public static JsonRpcStdioClient Create(string fileName, IReadOnlyList<string> arguments, string workingDirectory)
     {
-        _process = process;
-        _stdin = new StreamWriter(process.StandardInput.BaseStream, new UTF8Encoding(false))
-        {
-            AutoFlush = true,
-            NewLine = "\n"
-        };
+        var pipe = StdioProcessPipe.Create(fileName, arguments, workingDirectory);
+        return new JsonRpcStdioClient(pipe);
     }
 
-    private static readonly char[] CmdUnsafeChars = ['&', '|', '<', '>', '^', '%', '!', '"', '\r', '\n', '`', '\0'];
+    public void StartReading() => _pipe.StartReading();
 
     public static JsonRpcStdioClient Start(string fileName, IReadOnlyList<string> arguments, string workingDirectory)
     {
-        if (string.IsNullOrWhiteSpace(fileName) || !Path.IsPathFullyQualified(fileName))
-            throw new ArgumentException("CLI 可执行文件路径必须为有效绝对路径。", nameof(fileName));
-
-        var fullFile = Path.GetFullPath(fileName);
-        if (!File.Exists(fullFile))
-            throw new FileNotFoundException($"未找到 CLI 可执行文件：{fullFile}", fullFile);
-
-        var psi = new ProcessStartInfo
-        {
-            WorkingDirectory = workingDirectory,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8
-        };
-
-        // .cmd / .bat launchers on Windows must be invoked via cmd.exe when UseShellExecute=false
-        var ext = Path.GetExtension(fullFile);
-        if (ext.Equals(".cmd", StringComparison.OrdinalIgnoreCase) ||
-            ext.Equals(".bat", StringComparison.OrdinalIgnoreCase))
-        {
-            ValidateSafeForCmd(fullFile, "CLI 路径");
-            foreach (var arg in arguments)
-            {
-                ValidateSafeForCmd(arg, "启动参数");
-            }
-
-            psi.FileName = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe";
-            var escapedArgs = arguments.Select(a => a.Contains(' ') ? $"\"{a}\"" : a);
-            var joinedArgs = string.Join(" ", escapedArgs);
-            var cmdLine = string.IsNullOrEmpty(joinedArgs)
-                ? $"\"{fullFile}\""
-                : $"\"{fullFile}\" {joinedArgs}";
-            psi.Arguments = $"/d /s /c \"{cmdLine}\"";
-        }
-        else
-        {
-            psi.FileName = fullFile;
-            foreach (var arg in arguments)
-            {
-                psi.ArgumentList.Add(arg);
-            }
-        }
-
-        var process = Process.Start(psi)
-            ?? throw new InvalidOperationException($"无法启动子进程：{fullFile}");
-
-        var client = new JsonRpcStdioClient(process);
-        client.StartReadLoops();
+        var client = Create(fileName, arguments, workingDirectory);
+        client.StartReading();
         return client;
     }
 
-    private static void ValidateSafeForCmd(string value, string fieldLabel)
+    private void OnPipeExited(int? exitCode)
     {
-        if (value.IndexOfAny(CmdUnsafeChars) >= 0)
-            throw new ArgumentException($"{fieldLabel}包含不安全的命令解释器字符，已拒绝执行。");
+        var err = new IOException($"CLI 进程已退出 (code={exitCode?.ToString() ?? "unknown"})。{LastStderr}");
+        foreach (var kv in _pending)
+        {
+            if (_pending.TryRemove(kv.Key, out var tcs))
+                tcs.TrySetException(err);
+        }
+
+        try { Exited?.Invoke(exitCode); } catch { }
     }
 
-    private void StartReadLoops()
+    private void HandleLine(string line)
     {
-        _stdoutTask = Task.Run(ReadStdoutLoopAsync);
-        _stderrTask = Task.Run(ReadStderrLoopAsync);
-    }
+        var trimmed = line.Trim();
+        if (!trimmed.StartsWith('{')) return;
 
-    private async Task ReadStdoutLoopAsync()
-    {
+        JsonNode? node;
         try
         {
-            using var reader = _process.StandardOutput;
-            while (!_readerCts.IsCancellationRequested)
-            {
-                var line = await reader.ReadLineAsync(_readerCts.Token).ConfigureAwait(false);
-                if (line == null) break;
-                if (string.IsNullOrWhiteSpace(line)) continue;
-
-                JsonNode? msg;
-                try
-                {
-                    msg = JsonNode.Parse(line);
-                }
-                catch
-                {
-                    continue;
-                }
-
-                if (msg is not JsonObject obj) continue;
-
-                var hasId = obj.TryGetPropertyValue("id", out var idNode) && idNode != null;
-                var hasMethod = obj.TryGetPropertyValue("method", out var methodNode) && methodNode != null;
-
-                if (hasId && !hasMethod)
-                {
-                    if (TryReadId(idNode!, out var id) && _pending.TryRemove(id, out var tcs))
-                    {
-                        if (obj.TryGetPropertyValue("error", out var errNode) && errNode != null)
-                        {
-                            var errMsg = errNode["message"]?.GetValue<string>() ?? errNode.ToJsonString();
-                            tcs.TrySetException(new InvalidOperationException($"RPC 错误: {errMsg}"));
-                        }
-                        else
-                        {
-                            tcs.TrySetResult(obj["result"]);
-                        }
-                    }
-                    continue;
-                }
-
-                if (hasMethod && !hasId)
-                {
-                    var method = methodNode!.GetValue<string>();
-                    NotificationReceived?.Invoke(method, obj["params"]);
-                    continue;
-                }
-
-                if (hasMethod && hasId && TryReadId(idNode!, out var reqId))
-                {
-                    var method = methodNode!.GetValue<string>();
-                    _ = HandleServerRequestAsync(reqId, method, obj["params"]);
-                }
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            // Normal shutdown
-        }
-        catch (Exception ex)
-        {
-            FailAllPending(new IOException($"JSON-RPC 读取中断: {ex.Message}", ex));
-        }
-        finally
-        {
-            var reason = string.IsNullOrWhiteSpace(RecentStderr)
-                ? "子进程已退出"
-                : $"子进程已退出: {RecentStderr}";
-            FailAllPending(new IOException(reason));
-            Exited?.Invoke(reason);
-        }
-    }
-
-    private async Task ReadStderrLoopAsync()
-    {
-        try
-        {
-            using var reader = _process.StandardError;
-            while (!_readerCts.IsCancellationRequested)
-            {
-                var line = await reader.ReadLineAsync(_readerCts.Token).ConfigureAwait(false);
-                if (line == null) break;
-                if (string.IsNullOrWhiteSpace(line)) continue;
-                lock (_stderrLock)
-                {
-                    _recentStderr.Add(line.Trim());
-                    if (_recentStderr.Count > 25) _recentStderr.RemoveAt(0);
-                }
-            }
+            node = JsonNode.Parse(trimmed);
         }
         catch
         {
-            // Ignore shutdown errors
+            return;
+        }
+
+        if (node is not JsonObject obj) return;
+
+        var hasId = obj.TryGetPropertyValue("id", out var idNode) && idNode != null;
+        var hasMethod = obj.TryGetPropertyValue("method", out var methodNode) && methodNode != null;
+
+        // Response to our request
+        if (hasId && !hasMethod)
+        {
+            if (TryGetLongId(idNode, out var id) && _pending.TryRemove(id, out var tcs))
+            {
+                if (obj.TryGetPropertyValue("error", out var errNode) && errNode != null)
+                {
+                    var msg = errNode["message"]?.GetValue<string>() ?? errNode.ToJsonString();
+                    tcs.TrySetException(new InvalidOperationException($"RPC 错误: {msg}"));
+                }
+                else
+                {
+                    obj.TryGetPropertyValue("result", out var resultNode);
+                    tcs.TrySetResult(resultNode);
+                }
+            }
+            return;
+        }
+
+        // Server-to-client request: reject interactive/tool/permission callbacks cleanly
+        if (hasId && hasMethod)
+        {
+            _ = SendMethodNotFoundAsync(idNode!.DeepClone());
+            return;
+        }
+
+        // Notification
+        if (hasMethod)
+        {
+            var method = methodNode!.GetValue<string>();
+            obj.TryGetPropertyValue("params", out var paramsNode);
+            try
+            {
+                NotificationReceived?.Invoke(method, paramsNode);
+            }
+            catch { }
         }
     }
 
-    private async Task HandleServerRequestAsync(long reqId, string method, JsonNode? parameters)
+    private async Task SendMethodNotFoundAsync(JsonNode idNode)
     {
         try
         {
-            if (ServerRequestReceived != null)
-            {
-                var result = await ServerRequestReceived.Invoke(reqId, method, parameters).ConfigureAwait(false);
-                await SendRawAsync(new JsonObject
-                {
-                    ["jsonrpc"] = "2.0",
-                    ["id"] = reqId,
-                    ["result"] = result ?? new JsonObject()
-                }).ConfigureAwait(false);
-                return;
-            }
-
-            await SendRawAsync(new JsonObject
+            var payload = new JsonObject
             {
                 ["jsonrpc"] = "2.0",
-                ["id"] = reqId,
+                ["id"] = idNode,
                 ["error"] = new JsonObject
                 {
                     ["code"] = -32601,
-                    ["message"] = $"Client does not allow interactive tool/permission requests: {method}"
+                    ["message"] = "Client does not allow interactive tool/permission requests."
                 }
-            }).ConfigureAwait(false);
+            };
+            await _pipe.WriteLineAsync(payload.ToJsonString()).ConfigureAwait(false);
         }
-        catch
-        {
-            // Ignore broken pipe during shutdown
-        }
+        catch { }
     }
 
     public async Task<JsonNode?> RequestAsync(
         string method,
-        JsonNode? parameters,
+        JsonNode? parameters = null,
         CancellationToken ct = default,
         TimeSpan? timeout = null)
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (!IsAlive)
+            throw new InvalidOperationException($"CLI 进程未运行。{LastStderr}");
+
         var id = Interlocked.Increment(ref _nextId);
         var tcs = new TaskCompletionSource<JsonNode?>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[id] = tcs;
-
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        if (timeout.HasValue) linkedCts.CancelAfter(timeout.Value);
-
-        await using var reg = linkedCts.Token.Register(() =>
-        {
-            if (_pending.TryRemove(id, out var pendingTcs))
-            {
-                pendingTcs.TrySetCanceled(ct.IsCancellationRequested ? ct : linkedCts.Token);
-            }
-        });
 
         var payload = new JsonObject
         {
@@ -276,54 +160,57 @@ public sealed class JsonRpcStdioClient : IAsyncDisposable
         };
         if (parameters != null) payload["params"] = parameters;
 
-        await SendRawAsync(payload, ct).ConfigureAwait(false);
+        // Timeout covers BOTH stdin write AND waiting for response (prevents deadlocks on stalled stdin)
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (timeout.HasValue) linkedCts.CancelAfter(timeout.Value);
+
+        try
+        {
+            await _pipe.WriteLineAsync(payload.ToJsonString(), linkedCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            _pending.TryRemove(id, out _);
+            throw new TimeoutException($"RPC 请求 '{method}' 写入超时。{LastStderr}");
+        }
+        catch
+        {
+            _pending.TryRemove(id, out _);
+            throw;
+        }
+
+        using var reg = linkedCts.Token.Register(() =>
+        {
+            if (_pending.TryRemove(id, out var pendingTcs))
+            {
+                if (ct.IsCancellationRequested)
+                    pendingTcs.TrySetCanceled(ct);
+                else
+                    pendingTcs.TrySetException(new TimeoutException($"RPC 请求 '{method}' 超时。{LastStderr}"));
+            }
+        });
+
         return await tcs.Task.ConfigureAwait(false);
     }
 
-    public Task NotifyAsync(string method, JsonNode? parameters = null, CancellationToken ct = default)
+    public async Task NotifyAsync(string method, JsonNode? parameters = null, CancellationToken ct = default)
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         var payload = new JsonObject
         {
             ["jsonrpc"] = "2.0",
             ["method"] = method
         };
         if (parameters != null) payload["params"] = parameters;
-        return SendRawAsync(payload, ct);
+        await _pipe.WriteLineAsync(payload.ToJsonString(), ct).ConfigureAwait(false);
     }
 
-    private async Task SendRawAsync(JsonObject obj, CancellationToken ct = default)
+    private static bool TryGetLongId(JsonNode? node, out long id)
     {
-        var json = obj.ToJsonString();
-        await _writeLock.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            await _stdin.WriteLineAsync(json.AsMemory(), ct).ConfigureAwait(false);
-        }
-        finally
-        {
-            _writeLock.Release();
-        }
-    }
-
-    private void FailAllPending(Exception ex)
-    {
-        foreach (var kv in _pending)
-        {
-            if (_pending.TryRemove(kv.Key, out var tcs))
-            {
-                tcs.TrySetException(ex);
-            }
-        }
-    }
-
-    private static bool TryReadId(JsonNode node, out long id)
-    {
-        if (node is JsonValue val)
-        {
-            if (val.TryGetValue<long>(out id)) return true;
-            if (val.TryGetValue<string>(out var s) && long.TryParse(s, out id)) return true;
-        }
         id = 0;
+        if (node is not JsonValue jv) return false;
+        if (jv.TryGetValue<long>(out id)) return true;
+        if (jv.TryGetValue<string>(out var s) && long.TryParse(s, out id)) return true;
         return false;
     }
 
@@ -331,33 +218,12 @@ public sealed class JsonRpcStdioClient : IAsyncDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
 
-        _readerCts.Cancel();
-        try
+        foreach (var kv in _pending)
         {
-            if (!_process.HasExited)
-            {
-                try { _stdin.Close(); } catch { }
-                _process.Kill(entireProcessTree: true);
-            }
-        }
-        catch
-        {
-            // Process may already have exited
+            if (_pending.TryRemove(kv.Key, out var tcs))
+                tcs.TrySetCanceled();
         }
 
-        try
-        {
-            if (_stdoutTask != null) await _stdoutTask.WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
-        }
-        catch { }
-        try
-        {
-            if (_stderrTask != null) await _stderrTask.WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
-        }
-        catch { }
-
-        _process.Dispose();
-        _writeLock.Dispose();
-        _readerCts.Dispose();
+        await _pipe.DisposeAsync().ConfigureAwait(false);
     }
 }

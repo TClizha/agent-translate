@@ -11,26 +11,35 @@ public sealed class CodexAppServerEngine : ITranslationEngine
     private const string TranslatorInstructions =
         "You are a fast, accurate translator. Translate user-provided text or text in images into natural, idiomatic target language. Output ONLY the translation. Do not run tools, shell commands, or add explanations.";
 
+    private readonly ProviderDefinition _definition;
     private readonly SettingsService _settings;
+    private readonly ProviderUserSettings? _userSettingsOverride;
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
     private readonly SemaphoreSlim _turnLock = new(1, 1);
 
     private JsonRpcStdioClient? _rpc;
+    private string? _workingDir;
     private string? _threadId;
     private string? _threadModelId;
     private string? _threadEffort;
     private int _turnsInThread;
     private ActiveTurnState? _activeTurn;
 
-    public ProviderKind Kind => ProviderKind.Codex;
+    public string ProviderId => _definition.Id;
+    public ProviderDefinition Definition => _definition;
     public bool IsConnected => _rpc is { IsAlive: true } && Catalog != null;
     public bool HasConversationHistory => _turnsInThread > 0;
     public ModelCatalog? Catalog { get; private set; }
 
-    public CodexAppServerEngine(SettingsService settings)
+    public CodexAppServerEngine(ProviderDefinition definition, SettingsService settings, ProviderUserSettings? userSettingsOverride = null)
     {
+        _definition = definition;
         _settings = settings;
+        _userSettingsOverride = userSettingsOverride;
     }
+
+    private ProviderUserSettings GetEffectiveUserSettings() =>
+        _userSettingsOverride ?? _settings.Current.GetOrCreateProvider(_definition.Id, _definition.EnabledByDefault);
 
     public async Task<ModelCatalog> ConnectAsync(CancellationToken ct = default)
     {
@@ -41,35 +50,43 @@ public sealed class CodexAppServerEngine : ITranslationEngine
 
             await DisposeClientInternalAsync().ConfigureAwait(false);
 
-            var bin = _settings.ResolveCodexBinary()
-                ?? throw new FileNotFoundException("未找到 codex CLI，请确认已安装 OpenAI Codex CLI 或在设置中指定路径。");
+            var userCfg = GetEffectiveUserSettings();
+            var launch = ProviderRegistry.ResolveAndVerifyLaunchSpec(_definition, userCfg);
 
-            // Use an isolated empty cwd outside DataDirectory so Codex cannot read settings/history or project AGENTS.md
-            var cleanCwd = GetCleanWorkingDirectory();
-            Directory.CreateDirectory(cleanCwd);
+            // Use a per-engine unique isolated empty cwd outside DataDirectory (W4)
+            _workingDir = ProviderRegistry.CreateIsolatedWorkingDirectory(_definition, _settings);
 
-            var rpc = JsonRpcStdioClient.Start(bin, ["app-server", "-c", "features.apps=false"], cleanCwd);
+            var rpc = JsonRpcStdioClient.Create(launch.NormalizedBinaryPath, launch.ExpandedArguments, _workingDir);
             rpc.NotificationReceived += OnNotification;
             rpc.Exited += _ => _threadId = null;
             _rpc = rpc;
+            rpc.StartReading();
 
-            await rpc.RequestAsync("initialize", new JsonObject
+            try
             {
-                ["clientInfo"] = new JsonObject
+                await rpc.RequestAsync("initialize", new JsonObject
                 {
-                    ["name"] = "agent-translate-desktop",
-                    ["title"] = "AgentTranslate",
-                    ["version"] = "0.1.0"
-                }
-            }, ct, TimeSpan.FromSeconds(20)).ConfigureAwait(false);
+                    ["clientInfo"] = new JsonObject
+                    {
+                        ["name"] = "agent-translate-desktop",
+                        ["title"] = "AgentTranslate",
+                        ["version"] = "0.2.0"
+                    }
+                }, ct, TimeSpan.FromSeconds(20)).ConfigureAwait(false);
 
-            await rpc.NotifyAsync("initialized", new JsonObject(), ct).ConfigureAwait(false);
+                await rpc.NotifyAsync("initialized", new JsonObject(), ct).ConfigureAwait(false);
 
-            var modelListNode = await rpc.RequestAsync("model/list", new JsonObject(), ct, TimeSpan.FromSeconds(20))
-                .ConfigureAwait(false);
+                var modelListNode = await rpc.RequestAsync("model/list", new JsonObject(), ct, TimeSpan.FromSeconds(20))
+                    .ConfigureAwait(false);
 
-            Catalog = ParseModelList(modelListNode);
-            return Catalog;
+                Catalog = ParseModelList(modelListNode);
+                return Catalog;
+            }
+            catch
+            {
+                await DisposeClientInternalAsync().ConfigureAwait(false);
+                throw;
+            }
         }
         finally
         {
@@ -84,6 +101,9 @@ public sealed class CodexAppServerEngine : ITranslationEngine
         Action<string> onDelta,
         CancellationToken ct = default)
     {
+        if (request.Kind == TranslationSourceKind.Image && !_definition.Capabilities.SupportsImageInput)
+            throw new NotSupportedException($"{_definition.DisplayName} 当前预设未启用图片多模态输入。");
+
         if (!IsConnected)
             await ConnectAsync(ct).ConfigureAwait(false);
 
@@ -184,14 +204,15 @@ public sealed class CodexAppServerEngine : ITranslationEngine
                 onDelta(output);
             }
 
-            if (_turnsInThread >= _settings.Current.MaxTurnsPerSession)
+            if (!_definition.Capabilities.SupportsSessionReuse ||
+                _turnsInThread >= _settings.Current.MaxTurnsPerSession)
             {
                 _threadId = null;
             }
 
             return new TranslationResult(
                 TranslatedText: output,
-                Provider: ProviderKind.Codex,
+                ProviderId: _definition.Id,
                 ModelId: effectiveModel,
                 Effort: effectiveEffort,
                 FromCache: false,
@@ -241,8 +262,7 @@ public sealed class CodexAppServerEngine : ITranslationEngine
             return;
         }
 
-        var cleanCwd = GetCleanWorkingDirectory();
-        Directory.CreateDirectory(cleanCwd);
+        var cleanCwd = _workingDir ?? ProviderRegistry.CreateIsolatedWorkingDirectory(_definition, _settings);
 
         var threadParams = new JsonObject
         {
@@ -366,7 +386,7 @@ public sealed class CodexAppServerEngine : ITranslationEngine
         }
     }
 
-    private static ModelCatalog ParseModelList(JsonNode? node)
+    private ModelCatalog ParseModelList(JsonNode? node)
     {
         var models = new List<ModelOption>();
         var globalEfforts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -430,7 +450,7 @@ public sealed class CodexAppServerEngine : ITranslationEngine
         }
 
         return new ModelCatalog(
-            ProviderKind.Codex,
+            _definition.Id,
             models,
             globalEfforts.ToList(),
             defaultModel ?? models.FirstOrDefault()?.Id,
@@ -466,6 +486,8 @@ public sealed class CodexAppServerEngine : ITranslationEngine
             await _rpc.DisposeAsync().ConfigureAwait(false);
             _rpc = null;
         }
+        ProviderRegistry.TryCleanupIsolatedWorkingDirectory(_workingDir, _settings);
+        _workingDir = null;
     }
 
     public async ValueTask DisposeAsync()

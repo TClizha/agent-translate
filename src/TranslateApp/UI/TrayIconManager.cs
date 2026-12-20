@@ -9,17 +9,18 @@ public sealed class TrayIconManager : IDisposable
 {
     private readonly WinForms.NotifyIcon _notifyIcon;
     private readonly Icon _appIcon;
-    private readonly WinForms.ToolStripMenuItem _agyItem;
-    private readonly WinForms.ToolStripMenuItem _codexItem;
+    private readonly WinForms.ToolStripMenuItem _engineMenu;
+    private readonly Dictionary<string, WinForms.ToolStripMenuItem> _providerItems = new(StringComparer.OrdinalIgnoreCase);
 
     public event Action? OpenPopupRequested;
     public event Action? ScreenshotRequested;
-    public event Action<ProviderKind>? ProviderSwitchRequested;
+    public event Action<string>? ProviderSwitchRequested;
     public event Action? RestartBackendRequested;
+    public event Action? CheckUpdatesRequested;
     public event Action? SettingsRequested;
     public event Action? ExitRequested;
 
-    public TrayIconManager(ProviderKind initialProvider)
+    public TrayIconManager(IReadOnlyList<ProviderDefinition> providers, string initialProviderId)
     {
         _appIcon = CreateAppIcon();
 
@@ -28,14 +29,11 @@ public sealed class TrayIconManager : IDisposable
         menu.Items.Add("截图翻译", null, (_, _) => ScreenshotRequested?.Invoke());
         menu.Items.Add(new WinForms.ToolStripSeparator());
 
-        var engineMenu = new WinForms.ToolStripMenuItem("后端引擎");
-        _agyItem = new WinForms.ToolStripMenuItem("Antigravity (ACP)", null, (_, _) => ProviderSwitchRequested?.Invoke(ProviderKind.Antigravity));
-        _codexItem = new WinForms.ToolStripMenuItem("Codex / ChatGPT (App Server)", null, (_, _) => ProviderSwitchRequested?.Invoke(ProviderKind.Codex));
-        engineMenu.DropDownItems.Add(_agyItem);
-        engineMenu.DropDownItems.Add(_codexItem);
-        menu.Items.Add(engineMenu);
+        _engineMenu = new WinForms.ToolStripMenuItem("后端引擎");
+        menu.Items.Add(_engineMenu);
 
-        menu.Items.Add("重启当前后端并刷新模型", null, (_, _) => RestartBackendRequested?.Invoke());
+        menu.Items.Add("重启后端", null, (_, _) => RestartBackendRequested?.Invoke());
+        menu.Items.Add("检查更新...", null, (_, _) => CheckUpdatesRequested?.Invoke());
         menu.Items.Add("设置...", null, (_, _) => SettingsRequested?.Invoke());
         menu.Items.Add(new WinForms.ToolStripSeparator());
         menu.Items.Add("退出", null, (_, _) => ExitRequested?.Invoke());
@@ -49,13 +47,31 @@ public sealed class TrayIconManager : IDisposable
         };
 
         _notifyIcon.DoubleClick += (_, _) => OpenPopupRequested?.Invoke();
-        UpdateActiveProvider(initialProvider);
+        RebuildProviders(providers, initialProviderId);
     }
 
-    public void UpdateActiveProvider(ProviderKind provider)
+    public void RebuildProviders(IReadOnlyList<ProviderDefinition> providers, string activeProviderId)
     {
-        _agyItem.Checked = provider == ProviderKind.Antigravity;
-        _codexItem.Checked = provider == ProviderKind.Codex;
+        _engineMenu.DropDownItems.Clear();
+        _providerItems.Clear();
+
+        foreach (var def in providers)
+        {
+            var id = def.Id;
+            var item = new WinForms.ToolStripMenuItem(def.DisplayName, null, (_, _) => ProviderSwitchRequested?.Invoke(id));
+            _engineMenu.DropDownItems.Add(item);
+            _providerItems[id] = item;
+        }
+
+        UpdateActiveProvider(activeProviderId);
+    }
+
+    public void UpdateActiveProvider(string providerId)
+    {
+        foreach (var (id, item) in _providerItems)
+        {
+            item.Checked = string.Equals(id, providerId, StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     public void ShowBalloon(string title, string message, WinForms.ToolTipIcon icon = WinForms.ToolTipIcon.Info)

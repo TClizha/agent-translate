@@ -3,9 +3,9 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="AgentTranslate 设置"
         Icon="pack://application:,,,/Assets/app.ico"
-        Width="520"
+        Width="560"
         SizeToContent="Height"
-        MaxHeight="760"
+        MaxHeight="820"
         Topmost="True"
         ResizeMode="NoResize"
         WindowStartupLocation="CenterScreen"
@@ -30,7 +30,7 @@
             <Setter Property="Foreground" Value="#FFF1F5F9" />
             <Setter Property="BorderBrush" Value="#FF334155" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="Padding" Value="12,5" />
+            <Setter Property="Padding" Value="10,5" />
             <Setter Property="Cursor" Value="Hand" />
         </Style>
     </Window.Resources>
@@ -43,146 +43,176 @@
 
         <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" Padding="0,0,4,0">
             <StackPanel>
-                <TextBlock Text="启动默认后端与模型（浮窗切换仅临时生效，重启回落此处默认）"
-                           FontWeight="SemiBold"
-                           Foreground="#FF38BDF8"
-                           Margin="0,0,0,8" />
+                <!-- Section 1: Dynamic Declarative Providers -->
+                <DockPanel Margin="0,0,0,8">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <Button Content="＋ 新增预设"
+                                FontSize="11.5"
+                                Padding="8,3"
+                                Margin="0,0,6,0"
+                                Background="#FF1E3A5F"
+                                BorderBrush="#FF3B82F6"
+                                ToolTip="填表或粘贴 JSON 新增一个自定义 CLI Agent 预设"
+                                Click="OnAddProviderClick" />
+                        <Button Content="📁 目录"
+                                FontSize="11.5"
+                                Padding="8,3"
+                                Margin="0,0,6,0"
+                                ToolTip="打开 providers/*.json 自定义预设目录"
+                                Click="OnOpenProvidersFolderClick" />
+                        <Button Content="↻ 重载"
+                                FontSize="11.5"
+                                Padding="8,3"
+                                ToolTip="重新扫描 providers/*.json 自定义预设"
+                                Click="OnReloadPresetsClick" />
+                    </StackPanel>
+                    <TextBlock Text="后端配置"
+                               FontWeight="SemiBold"
+                               Foreground="#FF38BDF8"
+                               VerticalAlignment="Center"
+                               ToolTip="设置启动默认后端与模型；浮窗下拉切换仅当前会话临时生效" />
+                </DockPanel>
 
                 <Grid Margin="0,0,0,8">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="128" />
+                        <ColumnDefinition Width="120" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="默认启动后端" VerticalAlignment="Center" />
                     <ComboBox x:Name="DefaultProviderCombo"
                               Grid.Column="1"
                               Style="{StaticResource DarkCombo}"
-                              Height="28">
-                        <ComboBoxItem Content="Antigravity (ACP)" Tag="Antigravity" />
-                        <ComboBoxItem Content="Codex / ChatGPT (App Server)" Tag="Codex" />
-                    </ComboBox>
+                              DisplayMemberPath="DisplayName"
+                              Height="28" />
                 </Grid>
 
                 <Grid Margin="0,0,0,8">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="128" />
+                        <ColumnDefinition Width="120" />
                         <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="82" />
-                        <ColumnDefinition Width="34" />
                     </Grid.ColumnDefinitions>
-                    <TextBlock Text="Antigravity 默认" VerticalAlignment="Center" />
-                    <ComboBox x:Name="AgyModelCombo"
+                    <TextBlock Text="配置后端预设" VerticalAlignment="Center" />
+                    <ComboBox x:Name="ConfigureProviderCombo"
                               Grid.Column="1"
                               Style="{StaticResource DarkCombo}"
+                              DisplayMemberPath="DisplayName"
                               Height="28"
-                              Margin="0,0,6,0"
-                              SelectionChanged="OnAgyModelSelectionChanged" />
-                    <ComboBox x:Name="AgyEffortCombo"
-                              Grid.Column="2"
-                              Style="{StaticResource DarkCombo}"
-                              Height="28"
-                              Margin="0,0,6,0" />
-                    <Button x:Name="RefreshAgyBtn"
-                            Grid.Column="3"
-                            Content="↻"
-                            Padding="0"
-                            Height="28"
-                            ToolTip="拉取 Antigravity 最新模型列表"
-                            Click="OnRefreshAgyModelsClick" />
+                              SelectionChanged="OnConfigureProviderChanged" />
                 </Grid>
 
-                <Grid Margin="0,0,0,14">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="128" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="82" />
-                        <ColumnDefinition Width="34" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="Codex 默认" VerticalAlignment="Center" />
-                    <ComboBox x:Name="CodexModelCombo"
-                              Grid.Column="1"
-                              Style="{StaticResource DarkCombo}"
-                              Height="28"
-                              Margin="0,0,6,0"
-                              SelectionChanged="OnCodexModelSelectionChanged" />
-                    <ComboBox x:Name="CodexEffortCombo"
-                              Grid.Column="2"
-                              Style="{StaticResource DarkCombo}"
-                              Height="28"
-                              Margin="0,0,6,0" />
-                    <Button x:Name="RefreshCodexBtn"
-                            Grid.Column="3"
-                            Content="↻"
-                            Padding="0"
-                            Height="28"
-                            ToolTip="拉取 Codex 最新模型列表"
-                            Click="OnRefreshCodexModelsClick" />
-                </Grid>
+                <!-- Selected Provider Config Card -->
+                <Border Background="#FF19202E"
+                        BorderBrush="#FF2A364D"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Padding="12,10"
+                        Margin="0,0,0,14">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,8">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock x:Name="ProviderMetaLabel"
+                                           Foreground="#FF94A3B8"
+                                           FontSize="11.5"
+                                           VerticalAlignment="Center" />
+                                <Button x:Name="DeleteProviderBtn"
+                                        Content="删除预设"
+                                        FontSize="11"
+                                        Padding="7,2"
+                                        Margin="8,0,0,0"
+                                        Foreground="#FFF87171"
+                                        BorderBrush="#FF7F1D1D"
+                                        Visibility="Collapsed"
+                                        ToolTip="删除此自定义 JSON 预设文件"
+                                        Click="OnDeleteProviderClick" />
+                            </StackPanel>
+                            <CheckBox x:Name="ProviderEnabledCheck"
+                                      Content="在浮窗与托盘中启用此后端"
+                                      Foreground="#FFE2E8F0"
+                                      Checked="OnProviderEnabledToggled"
+                                      Unchecked="OnProviderEnabledToggled" />
+                        </DockPanel>
 
-                <TextBlock Text="快捷键（点输入框直接按单键如 F3/F4/Insert/Pause，或组合键）"
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="108" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="82" />
+                                <ColumnDefinition Width="34" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="默认模型 / 档位" VerticalAlignment="Center" />
+                            <ComboBox x:Name="ProviderModelCombo"
+                                      Grid.Column="1"
+                                      Style="{StaticResource DarkCombo}"
+                                      Height="28"
+                                      Margin="0,0,6,0"
+                                      SelectionChanged="OnProviderModelSelectionChanged" />
+                            <ComboBox x:Name="ProviderEffortCombo"
+                                      Grid.Column="2"
+                                      Style="{StaticResource DarkCombo}"
+                                      Height="28"
+                                      Margin="0,0,6,0" />
+                            <Button x:Name="RefreshModelsBtn"
+                                    Grid.Column="3"
+                                    Content="↻"
+                                    Padding="0"
+                                    Height="28"
+                                    ToolTip="连接当前选中后端并拉取最新模型列表"
+                                    Click="OnRefreshProviderModelsClick" />
+                        </Grid>
+
+                        <Grid Margin="0,0,0,4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="108" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="CLI 路径" VerticalAlignment="Center" ToolTip="留空时自动探测，也可手动指定绝对路径" />
+                            <TextBox x:Name="ProviderBinaryPathBox" Grid.Column="1" />
+                        </Grid>
+
+                        <TextBlock x:Name="BinaryDetectHint"
+                                   Margin="108,0,0,6"
+                                   Foreground="#FF64748B"
+                                   FontSize="11"
+                                   TextTrimming="CharacterEllipsis" />
+
+                        <StackPanel x:Name="ExtraFieldsPanel" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Section 2: Hotkeys -->
+                <TextBlock Text="快捷键"
                            FontWeight="SemiBold"
                            Foreground="#FF38BDF8"
                            Margin="0,0,0,8" />
 
                 <Grid Margin="0,0,0,8">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="128" />
+                        <ColumnDefinition Width="120" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="划词 / 剪贴板翻译" VerticalAlignment="Center" />
-                    <TextBox x:Name="TextHotkeyBox" Grid.Column="1" IsReadOnly="True" PreviewKeyDown="OnHotkeyBoxPreviewKeyDown" />
+                    <TextBox x:Name="TextHotkeyBox" Grid.Column="1" IsReadOnly="True" ToolTip="点此直接按单键（如 F3/F4/Insert/Pause）或组合键" PreviewKeyDown="OnHotkeyBoxPreviewKeyDown" />
                 </Grid>
 
                 <Grid Margin="0,0,0,14">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="128" />
+                        <ColumnDefinition Width="120" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="截图翻译" VerticalAlignment="Center" />
-                    <TextBox x:Name="ScreenshotHotkeyBox" Grid.Column="1" IsReadOnly="True" PreviewKeyDown="OnHotkeyBoxPreviewKeyDown" />
+                    <TextBox x:Name="ScreenshotHotkeyBox" Grid.Column="1" IsReadOnly="True" ToolTip="点此直接按单键（如 F3/F4/Insert/Pause）或组合键" PreviewKeyDown="OnHotkeyBoxPreviewKeyDown" />
                 </Grid>
 
-                <TextBlock Text="官方 CLI 路径（留空则自动探测）"
+                <!-- Section 3: Cache, Window & Updates -->
+                <TextBlock Text="缓存、窗口与更新"
                            FontWeight="SemiBold"
                            Foreground="#FF38BDF8"
                            Margin="0,0,0,8" />
 
                 <Grid Margin="0,0,0,8">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="128" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="Antigravity (agy)" VerticalAlignment="Center" />
-                    <TextBox x:Name="AgyPathBox" Grid.Column="1" />
-                </Grid>
-
-                <Grid Margin="0,0,0,8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="128" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="自定义 Agent 名称" VerticalAlignment="Center" />
-                    <TextBox x:Name="AgentNameBox" Grid.Column="1" />
-                </Grid>
-
-                <Grid Margin="0,0,0,14">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="128" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="Codex CLI" VerticalAlignment="Center" />
-                    <TextBox x:Name="CodexPathBox" Grid.Column="1" />
-                </Grid>
-
-                <TextBlock Text="缓存与窗口行为"
-                           FontWeight="SemiBold"
-                           Foreground="#FF38BDF8"
-                           Margin="0,0,0,8" />
-
-                <Grid Margin="0,0,0,8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="128" />
-                        <ColumnDefinition Width="80" />
+                        <ColumnDefinition Width="120" />
+                        <ColumnDefinition Width="72" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="缓存保留天数" VerticalAlignment="Center" />
@@ -195,29 +225,50 @@
 
                 <Grid Margin="0,0,0,10">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="128" />
-                        <ColumnDefinition Width="80" />
+                        <ColumnDefinition Width="120" />
+                        <ColumnDefinition Width="72" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="会话自动轮转轮数" VerticalAlignment="Center" />
                     <TextBox x:Name="MaxTurnsBox" Grid.Column="1" />
-                    <TextBlock Grid.Column="2" Text="空闲 5 分钟亦自动重置防缓存过期" VerticalAlignment="Center" Margin="10,0,0,0" Foreground="#FF64748B" FontSize="11.5" />
                 </Grid>
 
                 <CheckBox x:Name="FollowMouseCheck"
-                          Content="唤出浮窗时自动跟随鼠标位置（取消则记忆上次位置）"
+                          Content="唤出浮窗时跟随鼠标位置"
+                          ToolTip="取消勾选则记住并固定在上次拖动的位置"
                           Foreground="#FFCBD5E1"
-                          Margin="0,4,0,8" />
+                          Margin="0,2,0,7" />
 
                 <CheckBox x:Name="LaunchAtStartupCheck"
-                          Content="开机自动启动（登录 Windows 后静默常驻系统托盘）"
+                          Content="开机自动启动"
+                          ToolTip="登录 Windows 后自动静默常驻系统托盘（用户级，无需管理员权限）"
                           Foreground="#FFCBD5E1"
-                          Margin="0,0,0,8" />
+                          Margin="0,0,0,7" />
 
                 <CheckBox x:Name="FallbackClipboardCheck"
-                          Content="未选中文本时自动翻译剪贴板已有内容（默认关闭，仅唤出输入框）"
+                          Content="未选中文本时自动翻译剪贴板内容"
+                          ToolTip="默认关闭；关闭时未选字按热键仅唤出输入框"
                           Foreground="#FFCBD5E1"
-                          Margin="0,0,0,0" />
+                          Margin="0,0,0,7" />
+
+                <DockPanel Margin="0,2,0,0">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock x:Name="VersionLabel"
+                                   Foreground="#FF94A3B8"
+                                   FontSize="11.5"
+                                   VerticalAlignment="Center"
+                                   Margin="0,0,8,0" />
+                        <Button x:Name="CheckUpdateBtn"
+                                Content="检查更新"
+                                FontSize="11.5"
+                                Padding="10,3"
+                                Click="OnCheckUpdatesClick" />
+                    </StackPanel>
+                    <CheckBox x:Name="CheckUpdatesStartupCheck"
+                              Content="启动时自动检查 GitHub 新版本"
+                              Foreground="#FFCBD5E1"
+                              VerticalAlignment="Center" />
+                </DockPanel>
             </StackPanel>
         </ScrollViewer>
 

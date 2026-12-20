@@ -134,7 +134,7 @@ public sealed partial class HistoryCacheService : IDisposable
         byte[]? imagePngBytes,
         string targetLanguage,
         string translatedText,
-        ProviderKind provider,
+        string providerId,
         string modelId,
         string effort)
     {
@@ -175,7 +175,7 @@ public sealed partial class HistoryCacheService : IDisposable
             cmd.Parameters.AddWithValue("$thumb", (object?)thumbPath ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$lang", targetLanguage);
             cmd.Parameters.AddWithValue("$dst", translatedText);
-            cmd.Parameters.AddWithValue("$provider", provider.ToString());
+            cmd.Parameters.AddWithValue("$provider", providerId);
             cmd.Parameters.AddWithValue("$model", modelId);
             cmd.Parameters.AddWithValue("$effort", effort);
             cmd.Parameters.AddWithValue("$now", now);

@@ -1,0 +1,167 @@
+<Window x:Class="AgyTranslate.UI.AddProviderDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="新增自定义 Agent 预设"
+        Icon="pack://application:,,,/Assets/app.ico"
+        Width="520"
+        SizeToContent="Height"
+        MaxHeight="720"
+        Topmost="True"
+        ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner"
+        Background="#FF141821"
+        Foreground="#FFF1F5F9"
+        FontFamily="Microsoft YaHei UI">
+    <Window.Resources>
+        <Style TargetType="TextBox">
+            <Setter Property="Background" Value="#FF1E2636" />
+            <Setter Property="Foreground" Value="#FFF1F5F9" />
+            <Setter Property="BorderBrush" Value="#FF334155" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="8,5" />
+            <Setter Property="CaretBrush" Value="White" />
+        </Style>
+        <Style TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#FFCBD5E1" />
+            <Setter Property="FontSize" Value="12.5" />
+        </Style>
+        <Style TargetType="Button">
+            <Setter Property="Background" Value="#FF243045" />
+            <Setter Property="Foreground" Value="#FFF1F5F9" />
+            <Setter Property="BorderBrush" Value="#FF334155" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="10,5" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Mode Switcher & AI Prompt Helper -->
+        <DockPanel Grid.Row="0" Margin="0,0,0,12">
+            <Button x:Name="CopyAiPromptBtn"
+                    DockPanel.Dock="Right"
+                    Content="📋 复制 AI 生成模板"
+                    FontSize="11.5"
+                    Padding="9,4"
+                    ToolTip="复制一段提示词和 JSON 模板，发给任意 AI 即可自动生成目标 CLI 的配置"
+                    Click="OnCopyAiPromptClick" />
+            <StackPanel Orientation="Horizontal">
+                <RadioButton x:Name="FormModeRadio"
+                             Content="快速填表新建"
+                             IsChecked="True"
+                             Foreground="#FFE2E8F0"
+                             VerticalAlignment="Center"
+                             Margin="0,0,16,0"
+                             Checked="OnModeChanged" />
+                <RadioButton x:Name="JsonModeRadio"
+                             Content="粘贴 JSON 导入"
+                             Foreground="#FFE2E8F0"
+                             VerticalAlignment="Center"
+                             Checked="OnModeChanged" />
+            </StackPanel>
+        </DockPanel>
+
+        <!-- Form Mode -->
+        <StackPanel x:Name="FormPanel" Grid.Row="1">
+            <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="116" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="预设 ID" VerticalAlignment="Center" />
+                <TextBox x:Name="IdBox" Grid.Column="1" ToolTip="小写字母、数字、下划线或短横线，如 kimi-acp / opencode" />
+            </Grid>
+
+            <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="116" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="显示名称" VerticalAlignment="Center" />
+                <TextBox x:Name="DisplayNameBox" Grid.Column="1" ToolTip="例如：Kimi Code (ACP)" />
+            </Grid>
+
+            <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="116" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="浮窗简称" VerticalAlignment="Center" />
+                <TextBox x:Name="ShortNameBox" Grid.Column="1" ToolTip="显示在浮窗左上角下拉框的紧凑名称，如 Kimi" />
+            </Grid>
+
+            <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="116" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="协议驱动" VerticalAlignment="Center" />
+                <ComboBox x:Name="DriverCombo"
+                          Grid.Column="1"
+                          Style="{StaticResource DarkCombo}"
+                          Height="28"
+                          SelectionChanged="OnDriverChanged">
+                    <ComboBoxItem Content="acp — 通用 ACP 协议（Kimi / OpenCode / Gemini CLI 等）" Tag="acp" IsSelected="True" />
+                    <ComboBoxItem Content="codex-app-server — OpenAI Codex App Server 协议" Tag="codex-app-server" />
+                    <ComboBoxItem Content="claude-stream-json — Claude Code 双向 stream-json 协议" Tag="claude-stream-json" />
+                    <ComboBoxItem Content="pi-rpc — Pi Coding Agent 双向 JSONL RPC 协议" Tag="pi-rpc" />
+                </ComboBox>
+            </Grid>
+
+            <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="116" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="CLI 命令 / 路径" VerticalAlignment="Center" />
+                <TextBox x:Name="BinariesBox" Grid.Column="1" ToolTip="多个候选路径用逗号分隔，例如：kimi.exe, kimi.cmd 或绝对路径" />
+            </Grid>
+
+            <Grid Margin="0,0,0,10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="116" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="启动参数" VerticalAlignment="Center" />
+                <TextBox x:Name="ArgsBox" Grid.Column="1" Text="acp" ToolTip="空格分隔的启动参数，例如：acp 或 --experimental-acp" />
+            </Grid>
+
+            <StackPanel Orientation="Horizontal" Margin="116,0,0,4">
+                <CheckBox x:Name="SupportsImageCheck" Content="支持截图识图" IsChecked="True" Foreground="#FFCBD5E1" Margin="0,0,14,0" />
+                <CheckBox x:Name="SupportsEffortCheck" Content="支持思考强度" IsChecked="True" Foreground="#FFCBD5E1" Margin="0,0,14,0" />
+                <CheckBox x:Name="SupportsDynamicModelsCheck" Content="动态拉模型" IsChecked="True" Foreground="#FFCBD5E1" />
+            </StackPanel>
+        </StackPanel>
+
+        <!-- JSON Paste Mode -->
+        <StackPanel x:Name="JsonPanel" Grid.Row="1" Visibility="Collapsed">
+            <TextBlock Text="直接粘贴符合声明式预设格式的 JSON / JSONC（支持注释与尾逗号）："
+                       Foreground="#FF94A3B8"
+                       FontSize="11.5"
+                       Margin="0,0,0,6" />
+            <TextBox x:Name="JsonInputBox"
+                     Height="240"
+                     AcceptsReturn="True"
+                     AcceptsTab="True"
+                     TextWrapping="NoWrap"
+                     VerticalScrollBarVisibility="Auto"
+                     HorizontalScrollBarVisibility="Auto"
+                     FontFamily="Consolas"
+                     FontSize="12" />
+        </StackPanel>
+
+        <DockPanel Grid.Row="2" Margin="0,14,0,0">
+            <TextBlock x:Name="HintLabel" Foreground="#FFF87171" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,10,0" />
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="取消" Margin="0,0,8,0" Click="OnCancelClick" />
+                <Button Content="保存并添加" Background="#FF2563EB" BorderBrush="#FF3B82F6" Click="OnSaveClick" />
+            </StackPanel>
+        </DockPanel>
+    </Grid>
+</Window>
